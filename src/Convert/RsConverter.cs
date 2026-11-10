@@ -1,0 +1,416 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using Godot;
+
+namespace GuitarProGamer
+{
+    /// <summary>Converts a .psarc into a game song:
+    ///   folder/name/cancion.rsong (notes, chords, bars, tempo), audio.ogg, portada.png.
+    /// Meant to run in a thread: Report(fraction, text) and Cancelled() are called from there.</summary>
+    public class RsConverter
+    {
+        const int TPQ = SongModel.TPQ;
+        static readonly int[] GuitarBase = { 40, 45, 50, 55, 59, 64 };   // string 6 … string 1 in standard tuning
+        static readonly int[] BassBase = { 28, 33, 38, 43 };
+        static readonly Dictionary<string, string> SectionNames = new()
+        {
+            ["intro"] = "Intro", ["verse"] = "Verse", ["chorus"] = "Chorus", ["bridge"] = "Bridge", ["solo"] = "Solo", ["outro"] = "Outro",
+            ["breakdown"] = "Breakdown", ["ambient"] = "Ambience", ["noguitar"] = "No guitar", ["riff"] = "Riff", ["hook"] = "Hook",
+            ["prechorus"] = "Pre-chorus", ["postchorus"] = "Post-chorus", ["interlude"] = "Interlude", ["transition"] = "Transition",
+            ["fadein"] = "Fade in", ["fadeout"] = "Fade out", ["silence"] = "Silence", ["melody"] = "Melody", ["head"] = "Head",
+            ["postvs"] = "Post-verse", ["prevs"] = "Pre-verse", ["modbridge"] = "Bridge", ["vamp"] = "Vamp", ["tapping"] = "Tapping",
+        };
+
+        public string OutDir = "";
+        public bool ConvertAudio = true;
+        public Action<double, string> Report;
+        public Func<bool> Cancelled;
+        public List<string> Warnings = new();
+        public string OutFile = "", Title = "", Artist = "";
+
+        public static (string vgmstream, string ffmpeg) Tools() => (Which("vgmstream-cli", "vgmstream123"), Which("ffmpeg"));
+
+        static string Which(params string[] cands)
+        {
+            foreach (var c in cands)
+            {
+                try
+                {
+                    var p = Process.Start(new ProcessStartInfo("sh", new[] { "-c", $"command -v {c}" }) { RedirectStandardOutput = true, UseShellExecute = false });
+                    string o = p.StandardOutput.ReadToEnd().Trim();
+                    p.WaitForExit();
+                    if (p.ExitCode == 0 && o != "") return o;
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        static int Run(string exe, params string[] args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi);
+                p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+            catch { return -1; }
+        }
+
+        void Rep(double f, string text) => Report?.Invoke(Math.Clamp(f, 0.0, 1.0), text);
+        bool IsCancelled() => Cancelled != null && Cancelled();
+
+        /// <summary>Returns "" if all is well, "cancelled" if it was cancelled, or an error message.</summary>
+        public string Convert(string psarcPath)
+        {
+            Warnings = new();
+            Rep(0.0, I18n.T("Opening the file…"));
+            var ps = new Psarc();
+            string err = ps.Open(psarcPath);
+            if (err != "") return err;
+            try { return ConvertInner(ps, psarcPath); }
+            finally { ps.Close(); }
+        }
+
+        string ConvertInner(Psarc ps, string psarcPath)
+        {
+            var arrFiles = Arrangements(ps);
+            if (arrFiles.Count == 0) return I18n.T("This .psarc has no guitar or bass arrangements.");
+            var parsed = new List<(string kind, RsData data)>();
+            double totalBytes = arrFiles.Sum(a => (double)ps.SizeOf(a.name));
+            double doneBytes = 0;
+            foreach (var (name, kind) in arrFiles)
+            {
+                if (IsCancelled()) return "cancelled";
+                var raw = ps.Read(name);
+                if (raw.Length == 0) { Warnings.Add(I18n.F("Could not read %s", name.GetFile())); continue; }
+                double baseB = doneBytes, span = ps.SizeOf(name);
+                var (d, e) = RsArrangement.Parse(raw, fr => Rep(0.04 + 0.56 * (baseB + fr * span) / Math.Max(totalBytes, 1), I18n.F("Reading %s…", I18n.Data(KindName(kind)))));
+                doneBytes += span;
+                if (d == null) { Warnings.Add($"{name.GetFile()}: {e}"); continue; }
+                parsed.Add((kind, d));
+            }
+            if (parsed.Count == 0) return I18n.T("Could not read any arrangement.");
+            Rep(0.61, I18n.T("Computing bars and tempo…"));
+            var first = parsed[0].data;
+            Title = first.Title; Artist = first.Artist;
+            var bm = BeatMap(first.Ebeats);
+            if (bm == null) return I18n.T("The arrangement has no bar information.");
+            var (times, measures, tempos) = bm.Value;
+            var song = new SSong
+            {
+                Title = Title != "" ? Title : psarcPath.GetFile().GetBaseName(), Artist = Artist, Album = first.Album, Year = first.Year,
+                Tempos = tempos, BeatTimes = times
+            };
+            MarkSections(first.Sections, measures, times);
+            int made = 0;
+            for (int pi = 0; pi < parsed.Count; pi++)
+            {
+                if (IsCancelled()) return "cancelled";
+                Rep(0.62 + 0.10 * pi / parsed.Count, I18n.F("Building %s…", I18n.Data(KindName(parsed[pi].kind))));
+                foreach (var tr in TracksFor(parsed[pi].kind, parsed[pi].data, times, measures)) { song.Tracks.Add(tr); made++; }
+            }
+            if (made == 0) return I18n.T("No notes were found in this file.");
+            string slug = Slug(psarcPath.GetFile().GetBaseName());
+            string dir = OutDir.PathJoin(slug);
+            DirAccess.MakeDirRecursiveAbsolute(dir);
+            Rep(0.73, I18n.T("Saving the cover…"));
+            string cover = Cover(ps, dir);
+            if (cover != "") song.CoverPath = dir.PathJoin(cover);
+            if (IsCancelled()) return "cancelled";
+            if (ConvertAudio)
+            {
+                string a = Audio(ps, dir);
+                if (a != "") song.AudioPath = dir.PathJoin(a);
+            }
+            else Warnings.Add(I18n.T("No audio: audio conversion is turned off."));
+            if (IsCancelled()) return "cancelled";
+            Rep(0.97, I18n.T("Saving the song…"));
+            OutFile = dir.PathJoin("cancion.rsong");
+            string e2 = SongIO.Save(song, OutFile);
+            if (e2 != "") return e2;
+            SongIO.SaveMeta(song, dir);
+            Rep(1.0, I18n.T("Done"));
+            return "";
+        }
+
+        // ------------------------------------------------------------ arrangements
+        static List<(string name, string kind)> Arrangements(Psarc ps)
+        {
+            var o = new List<(string, string)>();
+            foreach (var n in ps.Find("songs/arr/", ".xml"))
+            {
+                string b = n.GetFile().GetBaseName().ToLowerInvariant();
+                if (b.EndsWith("_showlights") || b.EndsWith("_vocals") || b.EndsWith("_jvocals")) continue;
+                string kind = "lead";
+                if (b.EndsWith("_bass")) kind = "bass";
+                else if (b.EndsWith("_rhythm")) kind = "rhythm";
+                else if (b.EndsWith("_combo")) kind = "combo";
+                o.Add((n, kind));
+            }
+            var order = new Dictionary<string, int> { ["lead"] = 0, ["rhythm"] = 1, ["combo"] = 2, ["bass"] = 3 };
+            return o.OrderBy(a => order[a.Item2]).ToList();
+        }
+
+        static string KindName(string kind) => kind switch
+        {
+            "lead" => "Lead guitar", "rhythm" => "Rhythm guitar", "bass" => "Bass guitar", _ => "Guitar (combo)"
+        };
+
+        // ------------------------------------------------------------ time → ticks
+        /// <summary>Beat map: times[k] = second of beat k (k=0 is the start of bar 1 = tick 960).</summary>
+        static (double[] times, List<SMeasure> measures, List<(int, double)> tempos)? BeatMap(List<(double time, int measure)> ebeats)
+        {
+            int f = -1;
+            for (int i = 0; i < ebeats.Count; i++) if (ebeats[i].measure > 0) { f = i; break; }
+            if (f < 0 || ebeats.Count - f < 2) return null;
+            var times = new List<double>();
+            var measures = new List<SMeasure>();
+            int curStart = -1, count = 0, number = 0;
+            for (int i = f; i < ebeats.Count; i++)
+            {
+                times.Add(ebeats[i].time);
+                int k = i - f;
+                if (ebeats[i].measure > 0)
+                {
+                    if (curStart >= 0)
+                    {
+                        number++;
+                        measures.Add(new SMeasure(number, TPQ + curStart * TPQ, count * TPQ, count, 4, ""));
+                    }
+                    curStart = k; count = 0;
+                }
+                count++;
+            }
+            if (curStart >= 0 && count > 0)
+            {
+                number++;
+                measures.Add(new SMeasure(number, TPQ + curStart * TPQ, count * TPQ, count, 4, ""));
+            }
+            var tempos = new List<(int, double)>();
+            double lastBpm = -1.0;
+            for (int k = 0; k < times.Count; k++)
+            {
+                double dt = k + 1 < times.Count ? times[k + 1] - times[k] : times[k] - times[k - 1];
+                if (dt <= 0.0001) continue;
+                double bpm = Math.Round(60.0 / dt, 2);
+                if (Math.Abs(bpm - lastBpm) > 0.05) { tempos.Add((TPQ + k * TPQ, bpm)); lastBpm = bpm; }
+            }
+            if (tempos.Count == 0) tempos.Add((0, 120.0));
+            else tempos.Insert(0, (0, tempos[0].Item2));
+            return (times.ToArray(), measures, tempos);
+        }
+
+        static double TickAt(double[] times, double t)
+        {
+            int n = times.Length;
+            if (t <= times[0]) return TPQ + TPQ * (t - times[0]) / Math.Max(0.001, times[1] - times[0]);
+            if (t >= times[n - 1]) return TPQ + TPQ * ((n - 1) + (t - times[n - 1]) / Math.Max(0.001, times[n - 1] - times[n - 2]));
+            int lo = 0, hi = n - 1;
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) >> 1;
+                if (times[mid] <= t) lo = mid; else hi = mid;
+            }
+            return TPQ + TPQ * (lo + (t - times[lo]) / (times[lo + 1] - times[lo]));
+        }
+
+        static void MarkSections(List<(string name, int number, double start)> sections, List<SMeasure> measures, double[] times)
+        {
+            foreach (var s in sections)
+            {
+                double tk = TickAt(times, s.start);
+                foreach (var m in measures)
+                {
+                    if (tk >= m.Start - 1 && tk < m.Start + m.Length)
+                    {
+                        string nm = SectionNames.TryGetValue(s.name, out var v) ? v : Cap(s.name);
+                        if (s.number > 1) nm += $" {s.number}";
+                        if (m.Marker == "") m.Marker = nm;
+                        break;
+                    }
+                }
+            }
+        }
+
+        static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s.Substring(1);
+
+        // ------------------------------------------------------------ tracks
+        List<STrack> TracksFor(string kind, RsData d, double[] times, List<SMeasure> measures)
+        {
+            var o = new List<STrack>();
+            if (d.Levels.Count == 0) return o;
+            bool bass = kind == "bass" || d.Bass;
+            int nstr = bass ? 4 : 6;
+            var bas = bass ? BassBase : GuitarBase;
+            var orig = new List<int>();
+            for (int i = 0; i < nstr; i++)
+            {
+                int rs = nstr - 1 - i;
+                orig.Add(bas[rs] + d.Tuning[rs]);
+            }
+            var variants = new List<(string suffix, int target)> { ("", 99999) };
+            List<int> heroes = new();
+            foreach (var it in d.PhraseIters) if (it.Hero.Count >= 3) { heroes = it.Hero; break; }
+            if (d.Levels.Count > 1 && heroes.Count >= 3)
+                variants = new() { (" · full", 99999), (" · medium", heroes[1]), (" · easy", heroes[0]) };
+            foreach (var (suffix, target) in variants)
+            {
+                var beats = BeatsForLevel(d, target, times, measures, nstr);
+                if (beats.Count == 0) continue;
+                var tr = TrackBuilder.BuildTrack(KindName(kind) + suffix, orig, measures, beats, d.Capo);
+                if (tr != null) o.Add(tr);
+            }
+            return o;
+        }
+
+        class Slot { public int Tick, Dur; public List<RawNote> Notes = new(); public string Chord = "", Stroke = ""; }
+
+        List<RawBeat> BeatsForLevel(RsData d, int target, double[] times, List<SMeasure> measures, int nstr)
+        {
+            var keys = d.Levels.Keys.ToList();
+            var ranges = new List<(double t0, double t1, int level)>();
+            if (d.PhraseIters.Count == 0) ranges.Add((-1.0, 1.0e9, keys[0]));
+            else
+                for (int i = 0; i < d.PhraseIters.Count; i++)
+                {
+                    double t0 = d.PhraseIters[i].Time;
+                    double t1 = i + 1 < d.PhraseIters.Count ? d.PhraseIters[i + 1].Time : 1.0e9;
+                    int pid = d.PhraseIters[i].Phrase;
+                    int md = pid < d.Phrases.Count ? d.Phrases[pid].maxDiff : 0;
+                    int want = Math.Min(target, md);
+                    int lv = keys[0];
+                    foreach (var k in keys) if (k <= want) lv = k;
+                    ranges.Add((t0, t1, lv));
+                }
+            var byTick = new Dictionary<int, Slot>();
+            foreach (var r in ranges)
+            {
+                var lv = d.Levels[r.level];
+                foreach (var nt in lv.Notes)
+                {
+                    double t = nt.Time;
+                    if (t < r.t0 || t >= r.t1) continue;
+                    int tk = (int)Math.Round(TickAt(times, t), MidpointRounding.AwayFromZero);
+                    if (!byTick.TryGetValue(tk, out var e)) { e = new Slot { Tick = tk }; byTick[tk] = e; }
+                    int st = nstr - nt.String;
+                    if (st < 1 || st > nstr) continue;
+                    e.Notes.Add(new RawNote(st, nt.Fret, nt.Mute ? NoteKind.Dead : NoteKind.Normal));
+                    e.Dur = Math.Max(e.Dur, DurTicks(times, t, nt.Sustain, tk));
+                }
+                foreach (var ch in lv.Chords)
+                {
+                    double t2 = ch.Time;
+                    if (t2 < r.t0 || t2 >= r.t1) continue;
+                    int tk2 = (int)Math.Round(TickAt(times, t2), MidpointRounding.AwayFromZero);
+                    var tpl = ch.Id >= 0 && ch.Id < d.Templates.Count ? d.Templates[ch.Id] : null;
+                    var e2 = new Slot { Tick = tk2 };
+                    if (tpl != null) e2.Chord = (tpl.Display != "" ? tpl.Display : tpl.Name).Trim();
+                    if (ch.Strum is "down" or "up") e2.Stroke = ch.Strum;
+                    if (ch.Notes.Count > 0)
+                    {
+                        foreach (var cn in ch.Notes)
+                        {
+                            int st2 = nstr - cn.String;
+                            if (st2 >= 1 && st2 <= nstr)
+                            {
+                                e2.Notes.Add(new RawNote(st2, cn.Fret, cn.Mute ? NoteKind.Dead : NoteKind.Normal));
+                                e2.Dur = Math.Max(e2.Dur, DurTicks(times, t2, cn.Sustain, tk2));
+                            }
+                        }
+                    }
+                    else if (tpl != null)
+                    {
+                        // repeated chord with no notes of its own: taken from the template
+                        for (int s = 0; s < Math.Min(nstr, 6); s++)
+                            if (tpl.Frets[s] >= 0) e2.Notes.Add(new RawNote(nstr - s, tpl.Frets[s]));
+                    }
+                    if (e2.Notes.Count == 0) continue;
+                    byTick[tk2] = e2;
+                }
+            }
+            var beats = new List<RawBeat>();
+            int mi = 0;
+            foreach (int tk3 in byTick.Keys.OrderBy(x => x))
+            {
+                var e3 = byTick[tk3];
+                if (e3.Notes.Count == 0) continue;
+                while (mi + 1 < measures.Count && measures[mi + 1].Start <= tk3) mi++;
+                if (tk3 < measures[0].Start - 60) continue;      // before the first bar there is nothing to play
+                beats.Add(new RawBeat { Tick = tk3, Dur = Math.Max(e3.Dur, 120), Notes = e3.Notes, Text = "", Measure = measures[mi].Number, Stroke = e3.Stroke, Chord = e3.Chord });
+            }
+            return beats;
+        }
+
+        static int DurTicks(double[] times, double t, double sustain, int tick0)
+        {
+            if (sustain <= 0.001) return 0;
+            return Math.Max(0, (int)Math.Round(TickAt(times, t + sustain), MidpointRounding.AwayFromZero) - tick0);
+        }
+
+        // ------------------------------------------------------------ cover and audio
+        static string Cover(Psarc ps, string dir)
+        {
+            string best = ""; long bestN = 0;
+            foreach (var n in ps.Find("gfxassets/album_art/", ".dds"))
+            {
+                long sz = ps.SizeOf(n);
+                if (sz > bestN && sz < 400000) { best = n; bestN = sz; }
+            }
+            if (best == "") return "";
+            var img = new Image();
+            if (img.LoadDdsFromBuffer(ps.Read(best)) != Error.Ok) return "";
+            if (img.IsCompressed()) img.Decompress();
+            img.SavePng(dir.PathJoin("portada.png"));
+            return "portada.png";
+        }
+
+        string Audio(Psarc ps, string dir)
+        {
+            string wem = ""; long wemN = 0;
+            foreach (var n in ps.Find("audio/", ".wem"))
+            {
+                long sz = ps.SizeOf(n);
+                if (sz > wemN) { wem = n; wemN = sz; }
+            }
+            if (wem == "") { Warnings.Add(I18n.T("The file has no audio.")); return ""; }
+            var (vgm, ffmpeg) = Tools();
+            if (vgm == "") { Warnings.Add(I18n.T("No audio: “vgmstream-cli” is missing (install it with: yay -S vgmstream-cli-bin).")); return ""; }
+            Rep(0.76, I18n.T("Extracting the audio…"));
+            string wemPath = dir.PathJoin("audio.wem");
+            try { System.IO.File.WriteAllBytes(wemPath, ps.Read(wem)); }
+            catch { Warnings.Add(I18n.T("Could not write the audio.")); return ""; }
+            string wav = dir.PathJoin("audio_tmp.wav");
+            Rep(0.80, I18n.T("Decoding the audio…"));
+            int code = Run(vgm, "-o", wav, wemPath);
+            try { System.IO.File.Delete(wemPath); } catch { }
+            if (code != 0 || !System.IO.File.Exists(wav)) { Warnings.Add(I18n.T("vgmstream could not decode the audio.")); return ""; }
+            if (IsCancelled()) { System.IO.File.Delete(wav); return ""; }
+            if (ffmpeg == "")
+            {
+                System.IO.File.Move(wav, dir.PathJoin("audio.wav"), true);
+                Warnings.Add(I18n.T("Without ffmpeg the audio stays as WAV (it takes a lot of space)."));
+                return "audio.wav";
+            }
+            Rep(0.88, I18n.T("Compressing the audio…"));
+            string ogg = dir.PathJoin("audio.ogg");
+            int c2 = Run(ffmpeg, "-y", "-loglevel", "error", "-i", wav, "-c:a", "libvorbis", "-q:a", "5", ogg);
+            try { System.IO.File.Delete(wav); } catch { }
+            if (c2 != 0 || !System.IO.File.Exists(ogg)) { Warnings.Add(I18n.T("ffmpeg could not compress the audio.")); return ""; }
+            return "audio.ogg";
+        }
+
+        public static string Slug(string s)
+        {
+            var o = new System.Text.StringBuilder();
+            foreach (char ch in s)
+                o.Append((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ? ch : '_');
+            return o.Length > 0 ? o.ToString() : "cancion";
+        }
+    }
+}

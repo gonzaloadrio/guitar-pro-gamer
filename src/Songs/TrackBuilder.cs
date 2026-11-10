@@ -1,0 +1,285 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace GuitarProGamer
+{
+    public class RawNote
+    {
+        public int String, Fret;
+        public string Kind = NoteKind.Normal;
+        public RawNote(int s, int f, string k = NoteKind.Normal) { String = s; Fret = f; Kind = k; }
+    }
+
+    /// <summary>Neutral beat data coming from any reader.</summary>
+    public class RawBeat
+    {
+        public int Tick, Dur, Measure;
+        public List<RawNote> Notes = new();
+        public string Text = "", Stroke = "", Chord = "";
+    }
+
+    /// <summary>Builds a track from neutral data and adapts it to a 6-string guitar:
+    /// chord names, pick direction, suggested fingers, hand movements and easy version.</summary>
+    public static class TrackBuilder
+    {
+        const int TPQ = SongModel.TPQ;
+        static Dictionary<string, Dictionary<string, int>> _shapeIndex;
+
+        static string Key(IEnumerable<(int s, int f)> pairs) =>
+            string.Join(",", pairs.OrderBy(p => p.s).ThenBy(p => p.f).Select(p => $"{p.s}:{p.f}"));
+
+        static Dictionary<string, Dictionary<string, int>> Shapes()
+        {
+            if (_shapeIndex != null) return _shapeIndex;
+            _shapeIndex = new();
+            foreach (var (nm, shape) in Chords.Shapes)
+            {
+                var pairs = new List<(int, int)>();
+                var fing = new Dictionary<string, int>();
+                foreach (var s in shape)
+                {
+                    pairs.Add((s[0], s[1]));
+                    if (s[1] > 0) fing[$"{s[0]}:{s[1]}"] = s[2];
+                }
+                _shapeIndex[Key(pairs)] = fing;
+            }
+            return _shapeIndex;
+        }
+
+        /// <summary>Most comfortable (string, fret, midi) to play that note: the lowest possible fret. If it does not fit, it changes octave.</summary>
+        public static (int st, int fr, int midi)? FitToGuitar(int midi, List<int> tuning, List<int> exclude = null)
+        {
+            int low = tuning.Min();
+            for (int i = 0; i < 5; i++)
+            {
+                int bestSt = -1, bestFr = 0;
+                for (int st = tuning.Count; st >= 1; st--)
+                {
+                    if (exclude != null && exclude.Contains(st)) continue;
+                    int fr = midi - tuning[st - 1];
+                    if (fr >= 0 && fr <= 15 && (bestSt < 0 || fr < bestFr)) { bestSt = st; bestFr = fr; }
+                }
+                if (bestSt >= 0) return (bestSt, bestFr, midi);
+                midi += midi < low ? 12 : -12;
+            }
+            return null;
+        }
+
+        /// <summary>For each note or chord: (Δfret, Δstring) relative to the previous one. Δfret > 0 = towards the guitar body.</summary>
+        public static List<(int, double)> ComputeMoves(List<SEvent> events)
+        {
+            var moves = new List<(int, double)>();
+            int hand = -1;
+            double prevS = -1;
+            bool hasPrev = false;
+            foreach (var ev in events)
+            {
+                var pl = ev.Playable();
+                if (pl.Count == 0) { moves.Add((0, 0.0)); continue; }
+                int pos = -1;
+                double ssum = 0;
+                foreach (var n in pl)
+                {
+                    ssum += n.String;
+                    if (n.Fret > 0 && (pos < 0 || n.Fret < pos)) pos = n.Fret;
+                }
+                double s = ssum / pl.Count;
+                int df = 0;
+                if (pos > 0 && hand >= 0) df = pos - hand;
+                double ds = 0;
+                if (hasPrev && Math.Abs(s - prevS) >= 0.5) ds = s - prevS;
+                moves.Add((df, ds));
+                if (pos > 0) hand = pos;
+                prevS = s;
+                hasPrev = true;
+            }
+            return moves;
+        }
+
+        static int BisectRight(List<int> arr, int x)
+        {
+            int lo = 0, hi = arr.Count;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (x < arr[mid]) hi = mid; else lo = mid + 1;
+            }
+            return lo;
+        }
+
+        /// <summary>Pick direction suggested by the rhythm (alternate picking): down on the beat, up on the “and”.</summary>
+        public static List<string> SuggestStrokes(List<SEvent> events, List<SMeasure> measures)
+        {
+            var starts = measures.Select(m => m.Start).ToList();
+            var o = new List<string>();
+            int n = events.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var ev = events[i];
+                int mi = Math.Max(BisectRight(starts, ev.Tick) - 1, 0);
+                int p = (ev.Tick - starts[mi]) % TPQ;
+                int prevGap = i > 0 ? ev.Tick - events[i - 1].Tick : 1000000000;
+                int nextGap = i + 1 < n ? events[i + 1].Tick - ev.Tick : 1000000000;
+                int gap = Math.Min(prevGap, nextGap);
+                int unit = gap <= 260 ? 240 : (gap <= 500 ? 480 : 0);
+                if (unit > 0) o.Add(p % unit == 0 && (p / unit) % 2 == 0 ? "down" : "up");
+                else o.Add(p == 0 ? "down" : "up");
+            }
+            return o;
+        }
+
+        static void ChordFingers(List<SNote> fretted)
+        {
+            var fs = fretted.OrderBy(n => n.Fret).ThenByDescending(n => n.String).ToList();
+            int low = fs[0].Fret;
+            var lows = fs.Where(n => n.Fret == low).ToList();
+            int smax = lows.Max(n => n.String), smin = lows.Min(n => n.String);
+            bool barre = lows.Count >= 3 || (lows.Count >= 2 && smax - smin >= 3);
+            int f = 0;
+            foreach (var n in fs)
+            {
+                if (n.Fret == low && barre) { n.Finger = 1; f = 1; continue; }
+                f = Math.Min(4, Math.Max(f + 1, 1 + (n.Fret - low)));
+                n.Finger = f;
+            }
+        }
+
+        /// <summary>Suggested fingers: known chord shape if there is one; otherwise barre / “one finger per fret” depending on the position.</summary>
+        public static void AssignFingers(List<SEvent> events)
+        {
+            var idx = Shapes();
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                foreach (var n in ev.Notes) n.Finger = 0;
+                var fretted = new List<SNote>();
+                var pairs = new List<(int, int)>();
+                foreach (var n in ev.Playable())
+                {
+                    pairs.Add((n.String, n.Fret));
+                    if (n.Fret > 0) fretted.Add(n);
+                }
+                if (fretted.Count == 0) continue;
+                var k = Key(pairs);
+                if (idx.TryGetValue(k, out var map))
+                    foreach (var n in fretted) n.Finger = map[$"{n.String}:{n.Fret}"];
+                else if (fretted.Count >= 2) ChordFingers(fretted);
+                else
+                {
+                    int nearest = 999;
+                    for (int j = Math.Max(0, i - 2); j < Math.Min(events.Count, i + 5); j++)
+                        foreach (var m in events[j].Playable())
+                            if (m.Fret > 0) nearest = Math.Min(nearest, m.Fret);
+                    fretted[0].Finger = Math.Max(1, Math.Min(4, fretted[0].Fret - nearest + 1));
+                }
+            }
+        }
+
+        /// <summary>Builds a track. orig: tuning (midi) with index 0 = string 1.</summary>
+        public static STrack BuildTrack(string name, List<int> orig, List<SMeasure> measures, List<RawBeat> beats, int capo = 0)
+        {
+            var used = new HashSet<int>();
+            foreach (var b in beats) foreach (var n in b.Notes) used.Add(n.String);
+            string mode = "";
+            if (orig.Count <= 5 && orig.Min() < 40) mode = "bass";
+            else if (orig.Count >= 7) mode = used.Any(k => k >= 7) ? "seven" : "trim";
+            List<int> tuning = mode == "bass" ? Chords.GuitarStd.ToList()
+                : (mode == "seven" || mode == "trim") ? orig.Take(6).ToList() : orig.ToList();
+            string note = mode switch
+            {
+                "bass" => "bass adapted to guitar (strings 3-6, one octave higher)",
+                "seven" => "this track uses a 7th string (low B): its notes are played one octave higher",
+                "trim" => "the file's 7th guitar string is not used in this track, so it was hidden",
+                _ => ""
+            };
+            string suffix = mode == "bass" ? " (bass → guitar)" : mode == "seven" ? " (7th string → octave up)" : "";
+            if (mode == "bass" && orig.Count == 5) note += "; the low string of the 5-string bass is raised two octaves";
+            var td = new STrack
+            {
+                Name = (name != "" ? name : "Track").Trim() + suffix,
+                Tuning = tuning, AdaptNote = note, Measures = measures.ToList(), Capo = mode == "bass" ? 0 : capo
+            };
+            int order = 0;
+            var tagged = new List<(int tick, int order, SEvent ev)>();
+            foreach (var b in beats)
+            {
+                var notes = new List<SNote>();
+                var extras = new List<(int st, int fret, string kind, int add)>();
+                foreach (var r in b.Notes)
+                {
+                    int st = r.String, fret = r.Fret;
+                    if (mode == "bass")
+                    {
+                        if (st <= 4) notes.Add(new SNote(st + 2, fret, orig[st - 1] + fret + 12, r.Kind));
+                        else extras.Add((st, fret, r.Kind, 24));
+                    }
+                    else if (mode == "seven" && st > 6) extras.Add((st, fret, r.Kind, 12));
+                    else if (mode == "seven" || mode == "trim" || st <= tuning.Count)
+                        notes.Add(new SNote(st, fret, orig[st - 1] + fret, r.Kind));
+                }
+                foreach (var x in extras)
+                {
+                    var taken = notes.Select(nn => nn.String).ToList();
+                    var fit = FitToGuitar(orig[x.st - 1] + x.fret + x.add, tuning, taken);
+                    if (fit != null) notes.Add(new SNote(fit.Value.st, fit.Value.fr, fit.Value.midi, x.kind));
+                }
+                if (notes.Count == 0) continue;
+                var ev = new SEvent { Tick = b.Tick, Dur = b.Dur, Notes = notes, Text = b.Text ?? "", Measure = b.Measure, Chord = b.Chord ?? "", Stroke = b.Stroke ?? "" };
+                ev.StrokeAuto = ev.Stroke == "";
+                tagged.Add((ev.Tick, order++, ev));
+            }
+            if (tagged.Count == 0) return null;
+            foreach (var t in tagged.OrderBy(t => t.tick).ThenBy(t => t.order)) td.Events.Add(t.ev);
+            td.Moves = ComputeMoves(td.Events);
+            var auto = SuggestStrokes(td.Events, td.Measures);
+            for (int i = 0; i < td.Events.Count; i++)
+            {
+                var ev = td.Events[i];
+                if (ev.Stroke == "") { ev.Stroke = auto[i]; ev.StrokeAuto = true; }
+                if (ev.Chord == "")
+                {
+                    var mids = ev.Playable().Select(n => n.Midi).ToList();
+                    if (mids.Count >= 2) ev.Chord = Chords.IdentifyChord(mids);
+                }
+            }
+            AssignFingers(td.Events);
+            return td;
+        }
+
+        /// <summary>Easier version of a track. level 1: chords in open shapes; level 2: only the lowest note of each chord.</summary>
+        public static STrack SimplifyTrack(STrack td, int level)
+        {
+            if (level <= 0) return td;
+            var baseT = td.Tuning.Take(6).Select(m => m - td.Capo).ToList();
+            bool standard = baseT.SequenceEqual(Chords.GuitarStd);
+            var o = new STrack { Name = td.Name, Tuning = td.Tuning.ToList(), Measures = td.Measures, Capo = td.Capo };
+            foreach (var ev in td.Events)
+            {
+                var e2 = ev.Copy();
+                var pl = e2.Playable();
+                if (level >= 2 && pl.Count > 1)
+                {
+                    var low = pl[0];
+                    foreach (var n in pl) if (n.Midi < low.Midi) low = n;
+                    e2.Notes = new List<SNote> { low };
+                }
+                else if (level == 1 && pl.Count >= 3)
+                {
+                    string baseName = e2.Chord.Split('/')[0];
+                    string key = Chords.EasyAlt.TryGetValue(baseName, out var alt) ? alt : baseName;
+                    if (standard && Chords.Shapes.TryGetValue(key, out var shape))
+                        e2.Notes = shape.Select(s => new SNote(s[0], s[1], td.Tuning[s[0] - 1] + s[1], NoteKind.Normal, s[2])).ToList();
+                    else if (pl.Count > 3)
+                        e2.Notes = pl.OrderBy(n => n.Midi).Take(3).ToList();
+                }
+                o.Events.Add(e2);
+            }
+            o.Moves = ComputeMoves(o.Events);
+            AssignFingers(o.Events);
+            string extra = level == 1 ? "easy version: chords in open shapes" : "easy version: only the lowest note of each chord";
+            o.AdaptNote = (td.AdaptNote != "" ? td.AdaptNote + "; " : "") + extra;
+            return o;
+        }
+    }
+}

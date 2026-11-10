@@ -1,0 +1,314 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace GuitarProGamer
+{
+    /// <summary>Guitar input → amp chain (Godot buses) → output. Keeps copies of the signal for analysis.</summary>
+    public partial class AudioEngine : Node
+    {
+        public static readonly (string key, string label, double def)[] Params =
+        {
+            ("input", "Input", 5.0), ("gain", "Gain", 5.0), ("bass", "Bass", 5.0), ("mid", "Mid", 6.0),
+            ("treble", "Treble", 5.0), ("presence", "Presence", 5.0), ("reverb", "Reverb", 2.0), ("gate", "Noise gate", 2.0),
+            ("master", "Volume", 4.0),
+        };
+
+        static Dictionary<string, double> P(double gain, double bass, double mid, double treble, double presence, double reverb, double gate) => new()
+        { ["gain"] = gain, ["bass"] = bass, ["mid"] = mid, ["treble"] = treble, ["presence"] = presence, ["reverb"] = reverb, ["gate"] = gate };
+
+        public static readonly Dictionary<string, Dictionary<string, double>> Presets = new()
+        {
+            ["Clean"] = P(2, 5, 5, 6, 5, 3, 1), ["Crunch"] = P(5, 5, 6, 5, 5, 2, 2), ["Lead"] = P(7, 4, 7, 6, 6, 3, 3),
+            ["Metal"] = P(9, 6, 3, 6, 7, 1, 5), ["Beginner"] = P(3, 5, 5, 5, 4, 2, 3), ["Bright clean"] = P(1, 4, 5, 7, 6, 3, 1),
+            ["Acoustic"] = P(1, 4, 6, 7, 7, 2, 1), ["Jazz"] = P(1, 6, 4, 3, 3, 3, 0), ["Blues"] = P(3, 5, 6, 5, 4, 3, 1),
+            ["Funk"] = P(2, 4, 6, 7, 6, 1, 1), ["Ballad"] = P(2, 5, 5, 5, 4, 7, 1), ["Ambient"] = P(1, 5, 4, 6, 4, 9, 0),
+            ["Classic rock"] = P(6, 5, 7, 6, 5, 2, 2), ["Hard rock"] = P(7, 5, 6, 6, 6, 1, 3), ["Punk"] = P(8, 4, 6, 7, 7, 0, 3),
+            ["Grunge"] = P(8, 6, 5, 4, 4, 1, 4), ["Heavy"] = P(9, 6, 5, 6, 7, 1, 5),
+        };
+
+        public static readonly Dictionary<string, string> PresetInfo = new()
+        {
+            ["Clean"] = "Clean, soft sound to get started.",
+            ["Crunch"] = "Light overdrive: soft rock and chords with bite.",
+            ["Lead"] = "More gain and mids, for melodies and solos.",
+            ["Metal"] = "Heavily distorted with tight bass, for heavy riffs.",
+            ["Beginner"] = "Almost clean with a bit of body and a slightly higher noise gate: forgives noises while practicing.",
+            ["Bright clean"] = "Clean with open highs, for arpeggios and pop.",
+            ["Acoustic"] = "Bright with pronounced mids, imitates a miked acoustic guitar.",
+            ["Jazz"] = "Warm and round, with few highs.",
+            ["Blues"] = "A touch of overdrive with warm mids.",
+            ["Funk"] = "Clean and dry, with crisp highs for rhythmic strumming.",
+            ["Ballad"] = "Clean with lots of reverb for long chords.",
+            ["Ambient"] = "Clean and very wide, with lots of reverb.",
+            ["Classic rock"] = "Medium overdrive with powerful mids, the 70s sound.",
+            ["Hard rock"] = "High overdrive and presence, more aggressive.",
+            ["Punk"] = "Distorted, bright and dry for fast playing.",
+            ["Grunge"] = "Distorted and dark, with fat bass.",
+            ["Heavy"] = "Maximum gain with lots of bass and a high noise gate.",
+        };
+
+        // Loudness measured per gain value, used to compensate it when switching presets
+        static readonly double[] GainRms = { 0.0101, 0.017, 0.047, 0.0939, 0.1319, 0.1574, 0.1727, 0.1809, 0.1852, 0.1876, 0.189 };
+        const int Ring = 16384;
+
+        public Dictionary<string, double> P_ = new();
+        public bool Running, Muted;
+        AudioStreamPlayer _mic;
+        int _rawIdx = -1, _ampIdx = -1, _backingIdx = -1, _clickIdx = -1;
+        AudioEffectPitchShift _backingPitch;
+        AudioEffectCapture _rawCap, _outCap;
+        AudioEffectAmplify _fxGate, _fxMaster;
+        AudioEffectDistortion _fxDist;
+        AudioEffectEQ6 _fxEq;
+        AudioEffectLowPassFilter _fxLp;
+        AudioEffectReverb _fxRev;
+        AudioEffectSpectrumAnalyzerInstance _specIn, _specOut;
+        readonly Dictionary<string, float[]> _ring = new() { ["in"] = new float[Ring], ["out"] = new float[Ring] };
+        readonly Dictionary<string, int> _wpos = new() { ["in"] = 0, ["out"] = 0 };
+        public double InPeak, OutPeak;       // linear, decay
+        public double LastSignal, StartedAt;
+        bool _gateOpen = true;
+        double _gateDb, _gateCloseT, _gateThr = 0.004, _trimDb;
+        public long FramesIn;                // samples received since the last start()
+        public double AbsMaxIn;              // highest peak seen; exactly 0.0 = dead input
+
+        public double this[string k] { get => P_[k]; set => P_[k] = value; }
+
+        public static double LoudnessComp(double gain, double target = 0.1, double strength = 0.6)
+        {
+            double g = Math.Clamp(gain, 0.0, 10.0);
+            int i = Math.Min((int)g, 9);
+            double rms = GainRms[i] + (GainRms[i + 1] - GainRms[i]) * (g - i);
+            return Math.Clamp(Math.Pow(target / rms, strength), 0.5, 4.0);
+        }
+
+        public override void _Ready()
+        {
+            foreach (var k in Params) P_[k.key] = k.def;
+            BuildBuses();
+            ApplyParams();
+        }
+
+        void BuildBuses()
+        {
+            foreach (var nm in new[] { "Raw", "Amp", "Click", "Backing" })
+            {
+                int i = AudioServer.GetBusIndex(nm);
+                if (i >= 0) AudioServer.RemoveBus(i);
+            }
+            _ampIdx = AudioServer.BusCount;            // a bus can only send to a lower-index one: Amp before Raw
+            AudioServer.AddBus(_ampIdx); AudioServer.SetBusName(_ampIdx, "Amp");
+            _rawIdx = AudioServer.BusCount;
+            AudioServer.AddBus(_rawIdx); AudioServer.SetBusName(_rawIdx, "Raw");
+            _clickIdx = AudioServer.BusCount;
+            AudioServer.AddBus(_clickIdx); AudioServer.SetBusName(_clickIdx, "Click");
+            _backingIdx = AudioServer.BusCount;
+            AudioServer.AddBus(_backingIdx); AudioServer.SetBusName(_backingIdx, "Backing");
+            AudioServer.SetBusSend(_backingIdx, "Master");
+            _backingPitch = new AudioEffectPitchShift { FftSize = AudioEffectPitchShift.FftSizeEnum.Size2048, Oversampling = 4 };
+            AudioServer.AddBusEffect(_backingIdx, _backingPitch);
+            AudioServer.SetBusEffectEnabled(_backingIdx, 0, false);
+            AudioServer.SetBusSend(_rawIdx, "Amp");
+            AudioServer.SetBusSend(_ampIdx, "Master");
+            AudioServer.SetBusSend(_clickIdx, "Master");
+            _rawCap = new AudioEffectCapture { BufferLength = 0.3f };
+            AudioServer.AddBusEffect(_rawIdx, _rawCap);
+            AudioServer.AddBusEffect(_rawIdx, new AudioEffectSpectrumAnalyzer());
+            var hp = new AudioEffectHighPassFilter { CutoffHz = 90f };
+            _fxGate = new AudioEffectAmplify();
+            _fxDist = new AudioEffectDistortion { Mode = AudioEffectDistortion.ModeEnum.Atan, KeepHfHz = 2500f };
+            _fxEq = new AudioEffectEQ6();
+            _fxLp = new AudioEffectLowPassFilter();
+            _fxRev = new AudioEffectReverb { RoomSize = 0.55f, Damping = 0.55f, Dry = 1f, Wet = 0.1f };
+            _fxMaster = new AudioEffectAmplify();
+            var lim = new AudioEffectHardLimiter { CeilingDb = -1f };
+            _outCap = new AudioEffectCapture { BufferLength = 0.3f };
+            var sa = new AudioEffectSpectrumAnalyzer { FftSize = AudioEffectSpectrumAnalyzer.FftSizeEnum.Size4096 };
+            foreach (var e in new AudioEffect[] { hp, _fxGate, _fxDist, _fxEq, _fxLp, _fxRev, _fxMaster, lim, _outCap, sa })
+                AudioServer.AddBusEffect(_ampIdx, e);
+            _specIn = AudioServer.GetBusEffectInstance(_rawIdx, 1) as AudioEffectSpectrumAnalyzerInstance;
+            _specOut = AudioServer.GetBusEffectInstance(_ampIdx, 9) as AudioEffectSpectrumAnalyzerInstance;
+        }
+
+        public void SetParam(string k, double v) { P_[k] = v; ApplyParams(); }
+
+        static double Db(double v) => (v - 5.0) * 3.0;
+
+        public void ApplyParams()
+        {
+            double g = P_["gain"];
+            _trimDb = (P_["input"] - 5.0) * 0.4 * 6.02;
+            _fxDist.PreGain = (float)Math.Clamp(20.0 * Math.Log10(1.0 + g * g * 0.35), 0.0, 40.0);
+            _fxDist.Drive = (float)Math.Clamp(g / 10.0, 0.0, 1.0);
+            _fxDist.PostGain = (float)(2.0 - g * 0.25);
+            AudioServer.SetBusEffectEnabled(_ampIdx, 2, g >= 1.5);
+            _fxEq.SetBandGainDb(0, (float)(Db(P_["bass"]) * 0.5));
+            _fxEq.SetBandGainDb(1, (float)Db(P_["bass"]));
+            _fxEq.SetBandGainDb(2, (float)(Db(P_["mid"]) * 0.7));
+            _fxEq.SetBandGainDb(3, (float)Db(P_["mid"]));
+            _fxEq.SetBandGainDb(4, (float)(Db(P_["treble"]) + Db(P_["presence"]) * 0.4));
+            _fxEq.SetBandGainDb(5, (float)(Db(P_["presence"]) * 0.8));
+            _fxLp.CutoffHz = (float)(7000.0 - g * 120.0);
+            _fxRev.Wet = (float)(P_["reverb"] / 10.0 * 0.45);
+            double m = Math.Pow(P_["master"] / 10.0, 2.0) * 1.2 * LoudnessComp(g);
+            _fxMaster.VolumeDb = P_["master"] > 0.0 ? (float)(20.0 * Math.Log10(Math.Max(m, 0.0001)) + 12.0) : -80f;
+            _gateThr = P_["gate"] / 10.0 * 0.02 * 1.4;
+            ApplyGateDb();
+        }
+
+        void ApplyGateDb() => _fxGate.VolumeDb = (float)(_trimDb + _gateDb);
+
+        public void SetPreset(string name)
+        {
+            Dictionary<string, double> d = null;
+            if (Presets.TryGetValue(name, out var pd)) d = pd;
+            else if (Cfg.GetNode("user_presets") is System.Text.Json.Nodes.JsonObject up && up[name] is System.Text.Json.Nodes.JsonObject u)
+            {
+                d = new();
+                foreach (var kv in u) d[kv.Key] = Cfg.Num(kv.Value);
+            }
+            if (d == null) return;
+            foreach (var kv in d) P_[kv.Key] = kv.Value;
+            ApplyParams();
+        }
+
+        public string[] InputDevices() => AudioServer.GetInputDeviceList();
+        public string[] OutputDevices() => AudioServer.GetOutputDeviceList();
+
+        /// <summary>Returns "" if all is well, or an error message.</summary>
+        public string Start(string inputDev, string outputDev)
+        {
+            Stop();
+            FramesIn = 0; AbsMaxIn = 0.0;
+            GD.Print($"[audio] start: requested input='{inputDev}' output='{outputDev}'");
+            if (inputDev != "") AudioServer.InputDevice = inputDev;
+            AudioServer.OutputDevice = outputDev != "" ? outputDev : "Default";
+            _mic = new AudioStreamPlayer { Stream = new AudioStreamMicrophone(), Bus = "Raw" };
+            AddChild(_mic);
+            _mic.Play();
+            GD.Print($"[audio]   active input='{AudioServer.InputDevice}' output='{AudioServer.OutputDevice}' mic.playing={_mic.Playing} mix={AudioServer.GetMixRate()} Hz latency={AudioServer.GetOutputLatency() * 1000.0:F1} ms");
+            if (!_mic.Playing)
+            {
+                _mic.QueueFree(); _mic = null;
+                return I18n.T("Could not open the audio input.");
+            }
+            Running = true;
+            StartedAt = Time.GetTicksMsec() / 1000.0;
+            LastSignal = StartedAt;
+            _gateOpen = true; _gateDb = 0.0;
+            ApplyGateDb();
+            AudioServer.SetBusMute(_ampIdx, false);
+            return "";
+        }
+
+        public void Stop()
+        {
+            Running = false;
+            if (_mic != null) { _mic.Stop(); _mic.QueueFree(); _mic = null; }
+            _rawCap?.ClearBuffer();
+            _outCap?.ClearBuffer();
+            InPeak = 0; OutPeak = 0;
+        }
+
+        void Push(string which, Vector2[] frames)
+        {
+            var r = _ring[which];
+            int w = _wpos[which];
+            foreach (var f in frames)
+            {
+                r[w] = (f.X + f.Y) * 0.5f;
+                if (++w >= Ring) w = 0;
+            }
+            _wpos[which] = w;
+        }
+
+        /// <summary>Test hook: feeds synthetic input samples as if they came from the guitar.</summary>
+        public void PushInput(Vector2[] frames) => Push("in", frames);
+
+        /// <summary>The last n mono samples of the "in" or "out" signal.</summary>
+        public float[] Snapshot(string which, int n)
+        {
+            var r = _ring[which];
+            int w = _wpos[which];
+            n = Math.Min(n, Ring);
+            var o = new float[n];
+            int start = w - n;
+            if (start >= 0) Array.Copy(r, start, o, 0, n);
+            else
+            {
+                Array.Copy(r, Ring + start, o, 0, -start);
+                Array.Copy(r, 0, o, -start, w);
+            }
+            return o;
+        }
+
+        public double OutputLatency() => AudioServer.GetOutputLatency();
+        public double MixRate() => AudioServer.GetMixRate();
+
+        public override void _Process(double dt)
+        {
+            if (!Running) return;
+            int n = _rawCap.GetFramesAvailable();
+            if (n > 0)
+            {
+                var fr = _rawCap.GetBuffer(n);
+                Push("in", fr);
+                double pk = 0;
+                foreach (var f in fr) pk = Math.Max(pk, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
+                FramesIn += n;
+                AbsMaxIn = Math.Max(AbsMaxIn, pk);
+                InPeak = Math.Max(InPeak * 0.9, pk);
+            }
+            else InPeak *= 0.9;
+            int m = _outCap.GetFramesAvailable();
+            if (m > 0)
+            {
+                var fo = _outCap.GetBuffer(m);
+                Push("out", fo);
+                double po = 0;
+                foreach (var f in fo) po = Math.Max(po, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
+                OutPeak = Math.Max(OutPeak * 0.9, po);
+            }
+            else OutPeak *= 0.9;
+            double now = Time.GetTicksMsec() / 1000.0;
+            if (InPeak > 0.002) LastSignal = now;
+            // noise gate: opens instantly, closes in 3 steps after a pause
+            if (InPeak > _gateThr) { _gateOpen = true; _gateCloseT = now + 0.12; }
+            else if (now > _gateCloseT) _gateOpen = false;
+            double target = (_gateOpen || _gateThr <= 0.0) ? 0.0 : -45.0;
+            if (target > _gateDb) _gateDb = target;
+            else if (target < _gateDb) _gateDb = Math.Max(_gateDb - 15.0, target);
+            ApplyGateDb();
+            AudioServer.SetBusMute(_ampIdx, Muted);
+        }
+
+        /// <summary>Spectrum column (dB) with n logarithmic bands between fmin and fmax.</summary>
+        public float[] SpectrumColumn(string which, int n, double fmin = 70.0, double fmax = 5000.0)
+        {
+            var inst = which == "in" ? _specIn : _specOut;
+            var o = new float[n];
+            if (inst == null) return o;
+            double prev = fmin;
+            for (int i = 0; i < n; i++)
+            {
+                double f1 = fmin * Math.Pow(fmax / fmin, (double)(i + 1) / n);
+                var mg = inst.GetMagnitudeForFrequencyRange((float)prev, (float)f1, AudioEffectSpectrumAnalyzerInstance.MagnitudeMode.Max);
+                o[i] = (float)(20.0 * Math.Log10(Math.Max((mg.X + mg.Y) * 0.5, 1e-9)));
+                prev = f1;
+            }
+            return o;
+        }
+
+        public void SetBackingVolume(double v) { if (_backingIdx >= 0) AudioServer.SetBusVolumeDb(_backingIdx, (float)Mathf.LinearToDb(Math.Max(v, 0.0001))); }
+
+        /// <summary>Speed of the backing song: speeds up/slows down the audio and corrects the pitch so it does not change.</summary>
+        public void SetBackingSpeed(double speed)
+        {
+            if (_backingIdx < 0) return;
+            AudioServer.SetBusEffectEnabled(_backingIdx, 0, Math.Abs(speed - 1.0) > 0.001);
+            _backingPitch.PitchScale = (float)(1.0 / Math.Max(speed, 0.1));
+        }
+    }
+}

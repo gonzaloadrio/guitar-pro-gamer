@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace GuitarProGamer
+{
+    /// <summary>Root node: owns the shared state (engine, player, session, open song) and the screens.</summary>
+    public partial class Main : Node
+    {
+        public static readonly string[] Modes = { "Listen and watch", "Learn: waits for you to play", "Challenge: play in time and score" };
+
+        public AudioEngine Eng; public SynthBank Synth; public SongPlayer Player = new(); public GameSession Sess = new(); public Analyzer Ana = new();
+        public SSong Song; public STrack Shown; public Dictionary<string, STrack> TrackCache = new(); public string ProgressKey = "";
+        public GameJudge Judge; public OpenSongs Songs; public AudioControl Audio; public Dialogs Dialogs;
+        public EditorScreen Editor; public Highway3D Highway; public GameScreen Game; public MenuView Menu; public LibraryView Lib; public ResultView Result;
+        public CanvasLayer UiLayer; public Control UiRoot; public Theme Theme;
+        public string Screen = "menu";
+        int _frame; double _saveT;
+        DebugHooks _dbg;
+
+        public int Mode => Game?.SelectedMode ?? 0;
+        public double SpeedPct { get => Game.SpeedSlider.Value; set => Game.SpeedSlider.Value = value; }
+
+        public override void _Ready()
+        {
+            Cfg.LoadAll();
+            I18n.Setup();
+            Theme = UiSkin.MakeTheme();
+            Judge = new GameJudge(this); Songs = new OpenSongs(this); Audio = new AudioControl(this); Dialogs = new Dialogs(this);
+            Game = new GameScreen(this);
+            Eng = new AudioEngine(); AddChild(Eng);
+            Synth = new SynthBank(); AddChild(Synth);
+            Audio.Backing = new AudioStreamPlayer { Bus = "Backing" }; AddChild(Audio.Backing);
+            Eng.SetBackingVolume(Cfg.GetD("backing_vol", 0.8));
+            Ana.Start();
+            Player.Click += Synth.Click;
+            Player.Guide += Synth.PlayEvent;
+            Player.PassFinished += () => { if (Screen == "game") Judge.FinalizePass(); };
+            if (Cfg.GetNode("params") is System.Text.Json.Nodes.JsonObject saved && saved.Count > 0)
+                foreach (var kv in saved) Eng.P_[kv.Key] = Cfg.Num(kv.Value);
+            else Eng.SetPreset(Cfg.GetS("preset", "Clean"));
+            Eng.ApplyParams();
+
+            // ---- 3D world (only visible on the play screen)
+            Highway = new Highway3D { Player = Player, Sess = Sess, Engine = Eng, Visible = false };
+            AddChild(Highway);
+            // ---- 2D interface
+            UiLayer = new CanvasLayer { Layer = 10 }; AddChild(UiLayer);
+            UiRoot = new Control { Theme = Theme, MouseFilter = Control.MouseFilterEnum.Ignore }; UiRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            UiLayer.AddChild(UiRoot);
+            Menu = new MenuView(); Menu.Action += MenuAction; UiRoot.AddChild(Menu);
+            Lib = new LibraryView(Modes) { Visible = false };
+            Lib.ExtraPaths = () => Songs.Library.Select(e => e.Path);
+            Lib.BackPressed += () => ShowScreen("menu");
+            Lib.OpenConverter += () => Dialogs.Conv.Open();
+            Lib.ManageLibrary += () => Dialogs.Manager.Open();
+            Lib.PlaySong += PlayFromLibrary;
+            Lib.SongDeleted += Songs.OnSongDeleted;
+            UiRoot.AddChild(Lib);
+            Game.Visible = false; UiRoot.AddChild(Game);
+            Game.BuildUi();
+            Result = new ResultView();
+            Result.Retry += () => { Result.Hide(); Player.Stop(); Judge.ResetRun(); if (!Eng.Running) Audio.StartAudio(); Player.Play(true); };
+            Result.ChooseSong += () => ShowScreen("lib");
+            Result.GoMenu += () => ShowScreen("menu");
+            UiRoot.AddChild(Result);
+            Editor = new EditorScreen(this); UiRoot.AddChild(Editor);
+            Lib.EditSong += p => { if (Songs.LoadSongFile(p) == "") Editor.OpenCurrent("lib"); };
+            Lib.NewSong += () => { Songs.AddNew(SongEdit.NewSong(I18n.T("New song"))); Editor.OpenCurrent("lib"); };
+            Dialogs.Build(UiRoot);
+            Dialogs.Conv.OpenSong += p => { Songs.LoadSongFile(p); Dialogs.Conv.Close(); ShowScreen("game"); };
+            Dialogs.Conv.LibraryChanged += () => { if (Lib.Visible) Lib.Refresh(); };
+            GetWindow().FilesDropped += Songs.OnFilesDropped;
+            GetWindow().MinSize = new Vector2I(960, 640);
+            SettingsDialog.ApplyFps();
+            // automated runs (screenshots, tests) keep the window; the game itself starts in fullscreen
+            bool auto = OS.GetEnvironment("GPG_TEST") != "" || OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--shot=") || a.StartsWith("--sim"));
+            _keepWindowMode = !auto;
+            if (!auto) ApplyFullscreen(Cfg.GetB("fullscreen", true));
+            Songs.RestoreLibrary();
+            Game.ApplyOpts(); Game.UpdateHud();
+            Audio.WarnAudio = I18n.T("Starting audio…"); Audio.UpdateWarn();
+            Game.PowerBtn.SetPressedNoSignal(false);
+            _dbg = new DebugHooks(this);
+            ShowScreen(_dbg.StartScreen ?? "menu");
+            StartAudioSequence();
+        }
+
+        // The audio server opens its own input at startup; the first opening can come out dead, so it is closed and reopened once.
+        async void StartAudioSequence()
+        {
+            GD.Print("[audio] startup: open, close and reopen the input");
+            Audio.StartAudio();
+            await ToSignal(GetTree().CreateTimer(0.25), SceneTreeTimer.SignalName.Timeout);
+            Eng.Stop();
+            await ToSignal(GetTree().CreateTimer(0.15), SceneTreeTimer.SignalName.Timeout);
+            Audio.StartAudio();
+            Audio.WatchT = Time.GetTicksMsec() / 1000.0 + 1.5; Audio.WatchTries = 0;
+        }
+
+        public bool IsFullscreen => DisplayServer.WindowGetMode() is DisplayServer.WindowMode.Fullscreen or DisplayServer.WindowMode.ExclusiveFullscreen;
+        void ApplyFullscreen(bool on) => DisplayServer.WindowSetMode(on ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
+        public void SetFullscreen(bool on) { Cfg.Set("fullscreen", on); ApplyFullscreen(on); FullscreenChanged?.Invoke(on); }
+        public event Action<bool> FullscreenChanged;
+        bool _keepWindowMode;
+        /// <summary>Remembers the window mode as it is on exit, also when it was changed from the desktop and not with F11.</summary>
+        void SaveWindowMode() { if (_keepWindowMode && Cfg.GetB("fullscreen", true) != IsFullscreen) Cfg.Set("fullscreen", IsFullscreen); }
+
+        public void ReloadScene() => GetTree().ReloadCurrentScene();
+
+        public override void _ExitTree() { Ana.Stop(); }
+
+        public void ShowScreen(string name)
+        {
+            if (name != "game" && Player != null) { Player.Pause(); Player.FreeStop(); }
+            Screen = name;
+            Result?.Hide();
+            Game.Visible = name == "game";
+            Highway.Visible = name == "game";
+            Menu.Visible = name == "menu";
+            Lib.Visible = name == "lib";
+            Editor.Visible = name == "edit";
+            if (name != "game") Game.SetImmersive(false);
+            if (name == "menu") Menu.Refresh(Song?.Title ?? "");
+            if (name == "game") Game.UpdateHud();
+        }
+
+        void MenuAction(string act)
+        {
+            switch (act)
+            {
+                case "continue": ShowScreen("game"); break;
+                case "library": ShowScreen("lib"); break;
+                case "tuner": Dialogs.Tuner.OpenTuner(); break;
+                case "trainer": Dialogs.Trainer.Open(); break;
+                case "amp": Dialogs.Amp.Open(); break;
+                case "convert": Dialogs.Conv.Open(); break;
+                case "opts": Dialogs.Options.Open(); break;
+                case "settings": Dialogs.Settings.Open(); break;
+                case "quit": SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); break;
+            }
+        }
+
+        public void PlayFromLibrary(string path, int mode)
+        {
+            if (Songs.LoadSongFile(path) != "") return;
+            Game.ModeBox.Select(mode);
+            Cfg.Set("mode", mode);
+            Game.ApplyOpts();
+            ShowScreen("game");
+            Dialogs.Search.Close();
+            // the song starts from the top with a 3-2-1 count-in
+            Player.Stop();
+            Judge.ResetRun();
+            if (!Eng.Running) Audio.StartAudio();
+            Player.Play(true);
+        }
+
+        public void ShowResult(RunSummary s) => Result.ShowSummary(s);
+
+        public override void _Input(InputEvent e)
+        {
+            if (e is not InputEventKey k || !k.Pressed || k.Echo) return;
+            if (k.Keycode == Key.F11 || (k.AltPressed && (k.Keycode == Key.Enter || k.Keycode == Key.KpEnter)))
+            {
+                SetFullscreen(!IsFullscreen);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (k.Keycode == Key.F && k.CtrlPressed && Screen == "game") { Dialogs.OpenSearch(); GetViewport().SetInputAsHandled(); return; }
+            if (k.Keycode == Key.Escape)
+            {
+                if (Result.Visible) Result.Hide();
+                else if (Dialogs.CloseTop()) { }
+                else if (Screen == "game") Dialogs.OpenPause();
+                else if (Screen == "lib") ShowScreen("menu");
+                else if (Screen == "edit") Editor.RequestBack();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (k.Keycode == Key.Space && Screen == "game" && !Dialogs.AnyOpen)
+            {
+                var f = GetViewport().GuiGetFocusOwner();
+                if (f is LineEdit || f is TextEdit) return;
+                Game.TogglePlay();
+                GetViewport().SetInputAsHandled();
+            }
+        }
+
+        public override void _Process(double dt)
+        {
+            _frame++;
+            double now = SongPlayer.NowS();
+            Player.Update();
+            Audio.UpdateBacking();
+            if (Audio.RestartT > 0.0 && Time.GetTicksMsec() / 1000.0 > Audio.RestartT) { Audio.RestartT = 0.0; Audio.RestartAudio(); }
+            if (Eng.Running && Player.Playing && Screen == "game")
+            {
+                if (Mode == 1) Judge.CheckWait();
+                else if (Mode == 2) Judge.CheckReto();
+            }
+            if (Eng.Running && !Player.Playing && Screen == "game" && Player.Track != null && !Dialogs.AnyOpen) Judge.CheckFree();
+            else if (Judge.FreeJobs.Count > 0) Judge.FreeJobs = new();
+            if (Screen == "game") Game.Tick(_frame);
+            foreach (var d in Dialogs.All) if (d.Visible) d.Tick(now, _frame);
+            if (now - _saveT > 15.0) { _saveT = now; Songs.SaveState(); Cfg.SaveProgress(); }
+            Audio.Watchdog(Time.GetTicksMsec() / 1000.0);
+            _dbg.Tick(_frame);
+        }
+
+        public override void _Notification(int what)
+        {
+            if (what == NotificationWMCloseRequest) { SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); }
+        }
+    }
+}

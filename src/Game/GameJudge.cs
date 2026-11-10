@@ -1,0 +1,420 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using Godot;
+
+namespace GuitarProGamer
+{
+    /// <summary>Game judging: detects what you play (Learn, Challenge and free play), scores it and records each pass.</summary>
+    public class GameJudge
+    {
+        readonly Main app;
+        AudioEngine Eng => app.Eng;
+        SongPlayer Player => app.Player;
+        GameSession Sess => app.Sess;
+        Analyzer Ana => app.Ana;
+
+        double lastOnset, rmsPrev, waitRejected = -1.0, scanT, lastOn;
+        WaitJob waitJob;
+        class WaitJob { public int Idx; public double Onset; public bool Single; public List<SNote> Notes; }
+        class Onset { public int Idx; public double Dt, Eval; public bool Sent; }
+        readonly List<Onset> onsets = new();
+        readonly HashSet<int> claimed = new();
+        int missPtr;
+        public bool WasPlaying;
+        // ---- guitar with the song stopped: if you play what is on screen (notes or chords), it is celebrated
+        double freePrev, freeOnset, freeT0, freeCool;
+        public class FreeJob { public string Id; public int Idx; public bool Single, Ok, Done; public List<SNote> Notes; }
+        public List<FreeJob> FreeJobs = new();
+
+        public GameJudge(Main a) { app = a; }
+
+        public void ResetRun()
+        {
+            Sess.Reset();
+            onsets.Clear(); claimed.Clear();
+            missPtr = Math.Max(Player.Ei, 0);
+            scanT = SongPlayer.NowS();
+            waitJob = null;
+            app.Game?.UpdateHud();
+        }
+
+        double Comp() => Eng.OutputLatency() + Cfg.GetD("latency_ms", 30) / 1000.0;
+
+        void Score(int idx, string grade, double? dt = null, double? cents = null, List<int> extras = null)
+        {
+            if (app.Shown == null || idx < 0 || idx >= app.Shown.Events.Count) return;
+            Sess.Add(idx, grade, dt, cents, extras);
+            if (grade is "perfect" or "good" or "ok") app.Game?.Flash();
+        }
+
+        List<(int s, int midi)> UnplayedFor(List<SNote> notes)
+        {
+            var o = new List<(int, int)>();
+            if (app.Shown == null || notes.Count < 3) return o;
+            var played = notes.Select(n => n.String).ToHashSet();
+            for (int st = 1; st <= app.Shown.Tuning.Count; st++)
+                if (!played.Contains(st)) o.Add((st, app.Shown.Tuning[st - 1]));
+            return o;
+        }
+
+        static double CentsVs(double f, double target)
+        {
+            double best = 1e9;
+            foreach (int k in new[] { -1, 0, 1 })
+            {
+                double c = 1200.0 * Math.Log(f * Math.Pow(2.0, k) / target) / Math.Log(2.0);
+                if (Math.Abs(c) < Math.Abs(best)) best = c;
+            }
+            return best;
+        }
+
+        void SubmitListen(string id, List<SNote> notes)
+        {
+            double rate = Eng.MixRate();
+            if (notes.Count == 1)
+                Ana.Submit(new AnalysisJob { Id = id, Kind = "pitch", X = Eng.Snapshot("in", 4096), Fs = rate, Gate = GateAn() });
+            else
+                Ana.Submit(new AnalysisJob
+                {
+                    Id = id, Kind = "chord", X = Eng.Snapshot("in", 8192), Fs = rate, Gate = GateAn(),
+                    Freqs = notes.Select(n => Chords.MidiFreq(n.Midi)).ToList(), Midis = notes.Select(n => n.Midi).ToList(), Unplayed = UnplayedFor(notes)
+                });
+        }
+
+        /// <summary>Minimum input signal to count an attack as good (noise gate): anything below is string noise.</summary>
+        public double Gate()
+        {
+            double db = Cfg.GetD("gate_db2", -70.0);
+            if (db <= -70.0) return 0.004;      // filter off: only the usual minimum floor
+            return Math.Pow(10.0, db / 20.0);
+        }
+
+        /// <summary>Value sent to the analyzer (0 = no filter).</summary>
+        public double GateAn() => Cfg.GetD("gate_db2", -70.0) <= -70.0 ? 0.0 : Gate();
+
+        public static double DbLevel(double rms) => Math.Clamp((20.0 * Math.Log10(Math.Max(rms, 1e-6)) + 70.0) / 60.0, 0.0, 1.0);
+
+        static double Rms(float[] x)
+        {
+            double sq = 0;
+            foreach (var v in x) sq += v * v;
+            return Math.Sqrt(sq / Math.Max(x.Length, 1));
+        }
+
+        public List<int> FreeCandidates()
+        {
+            var tr = Player.Track;
+            var o = new List<int>();
+            var seen = new HashSet<string>();
+            var ets = Player.EventTicks;
+            double hi = Player.Pos + app.Game.HorizonTicks;
+            int i = SongPlayer.BisectLeft(ets, Player.Pos - 60.0);
+            while (i < ets.Length && ets[i] <= hi && o.Count < 6)
+            {
+                var notes = tr.Events[i].Playable();
+                if (notes.Count > 0)
+                {
+                    string key = string.Join(",", notes.Select(n => n.String * 100 + n.Fret));
+                    if (seen.Add(key)) o.Add(i);
+                }
+                i++;
+            }
+            return o;
+        }
+
+        public void CheckFree()
+        {
+            double now = SongPlayer.NowS();
+            double rms = Rms(Eng.Snapshot("in", 1024));
+            if (rms > Gate() && rms > 1.5 * Math.Max(freePrev, 0.004) && now > freeCool) freeOnset = now;
+            freePrev = rms;
+            if (FreeJobs.Count == 0)
+            {
+                if (freeOnset > 0.0 && now - freeOnset >= 0.18)
+                {
+                    freeOnset = 0.0;
+                    var tr = Player.Track;
+                    foreach (int idx in FreeCandidates())
+                    {
+                        var notes = ChordUtil.ExpectedNotes(tr, tr.Events[idx]);
+                        string id = $"free_{idx}";
+                        SubmitListen(id, notes);
+                        FreeJobs.Add(new FreeJob { Id = id, Idx = idx, Single = notes.Count == 1, Notes = notes });
+                    }
+                    freeT0 = now;
+                }
+                return;
+            }
+            bool allDone = true;
+            foreach (var j in FreeJobs)
+            {
+                if (j.Done) continue;
+                var r = Ana.Take(j.Id);
+                if (r == null) { allDone = false; continue; }
+                j.Done = true;
+                if (j.Single) j.Ok = r.F > 0.0 && Math.Abs(CentsVs(r.F, Chords.MidiFreq(j.Notes[0].Midi))) <= 35.0;
+                else j.Ok = r.Ok && r.Extras.Count == 0;
+            }
+            if (allDone || now - freeT0 > 1.5)
+            {
+                FreeJob best = null;
+                foreach (var j in FreeJobs)
+                    if (j.Ok && (best == null || j.Notes.Count > best.Notes.Count)) best = j;
+                FreeJobs = new();
+                if (best != null) { freeCool = now + 0.25; CelebrateFree(best.Idx); }
+            }
+        }
+
+        void CelebrateFree(int idx)
+        {
+            var ev = Player.Track.Events[idx];
+            double t = Time.GetTicksMsec() / 1000.0;
+            Sess.Fx.Add(new FxEvent { Restart = true, T = t });
+            Sess.Fx.Add(new FxEvent { Idx = idx, Grade = "perfect", T = t, Free = true });
+            app.Game.CelebrateChord(idx);
+            app.Game.Flash();
+            var pl = ev.Playable();
+            string shownName = ev.Chord != "" && pl.Count > 1 ? ev.Chord : (pl.Count == 1 ? Chords.NoteName(pl[0].Midi) : "");
+            string banner = I18n.T("Correct!");
+            if (shownName != "") banner = I18n.F(pl.Count > 1 ? "Chord %s correct!" : "Note %s correct!", shownName);
+            Sess.BannerText = banner; Sess.BannerUntil = t + 1.4;
+        }
+
+        public void CheckWait()
+        {
+            double now = SongPlayer.NowS();
+            double rms = Rms(Eng.Snapshot("in", 1024));
+            if (rms > Gate() && rms > 1.5 * Math.Max(rmsPrev, 0.004)) lastOnset = now;
+            rmsPrev = rms;
+            if (!Player.Waiting || Player.Track == null) { waitJob = null; return; }
+            var ev = Player.CurrentEvent();
+            if (ev == null) return;
+            var notes = ChordUtil.ExpectedNotes(Player.Track, ev);
+            if (waitJob == null)
+            {
+                double settle = notes.Count > 1 ? 0.2 : 0.1;
+                if (lastOnset > Player.ArmedTime - 0.25 && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
+                {
+                    SubmitListen("wait", notes);
+                    waitJob = new WaitJob { Idx = Player.Ei, Onset = lastOnset, Single = notes.Count == 1, Notes = notes };
+                }
+                return;
+            }
+            var r = Ana.Take("wait");
+            if (r == null) return;
+            var job = waitJob; waitJob = null;
+            if (job.Idx != Player.Ei || !Player.Waiting) return;
+            bool ok = false;
+            double? cents = null;
+            var extras = new List<int>();
+            if (job.Single)
+            {
+                if (r.F > 0.0)
+                {
+                    cents = CentsVs(r.F, Chords.MidiFreq(notes[0].Midi));
+                    ok = Math.Abs(cents.Value) <= 40.0;
+                }
+            }
+            else { ok = r.Ok; extras = r.Extras; }
+            if (ok)
+            {
+                string grade = "good";
+                if (cents != null)
+                {
+                    grade = GameSession.TierCents(cents.Value);
+                    if (grade == "") grade = "ok";
+                }
+                Score(job.Idx, grade, null, cents, extras);
+                Player.Release();
+                lastOnset = 0.0;
+            }
+            else
+            {
+                waitRejected = job.Onset;
+                if (cents != null && Math.Abs(cents.Value) <= 100.0)
+                {
+                    Sess.BannerText = I18n.F("Out of tune: %s (%+d cents)", I18n.T(cents > 0 ? "sharp" : "flat"), (int)Math.Round(cents.Value));
+                    Sess.BannerUntil = SongPlayer.NowS() + 1.2;
+                }
+            }
+        }
+
+        double TickAt(double t)
+        {
+            double raw = Player.SyncPos + (t - Player.SyncTime) * Player.SyncTps;
+            if (Player.HasLoop)
+            {
+                double lo = Player.Loop.a, hi = Player.Loop.b;
+                if (raw < lo && Player.SyncPos >= lo) raw += hi - lo;
+                else if (raw >= hi) raw -= hi - lo;
+            }
+            return raw;
+        }
+
+        public void CheckReto()
+        {
+            if (!Player.HasSync || Player.Track == null) return;
+            var tr = Player.Track;
+            double now = SongPlayer.NowS();
+            double tps = Player.SyncTps;
+            var ets = Player.EventTicks;
+            double winT = 0.2 * tps;
+            double loopLen = Player.HasLoop ? Player.Loop.b - Player.Loop.a : 0.0;
+            double rate = Eng.MixRate();
+            const int N = 40;
+            var x = Eng.Snapshot("in", 128 * N);
+            var env = new double[N];
+            for (int c = 0; c < N; c++)
+            {
+                double s = 0;
+                for (int j = 0; j < 128; j++) { double v = x[c * 128 + j]; s += v * v; }
+                env[c] = Math.Sqrt(s / 128.0);
+            }
+            double gate = Gate();
+            for (int i = 1; i < N; i++)
+            {
+                double tf = now - (N - i) * 128.0 / rate;
+                if (tf <= scanT) continue;
+                if (env[i] > gate && env[i] > 1.7 * Math.Max(env[i - 1], 0.005) && tf - lastOn > 0.08)
+                {
+                    lastOn = tf;
+                    double raw = TickAt(tf - Comp());
+                    (int idx, double d)? best = null;
+                    var offs = loopLen > 0.0 ? new[] { 0.0, loopLen, -loopLen } : new[] { 0.0 };
+                    foreach (double off in offs)
+                    {
+                        double r_ = raw + off;
+                        int a = SongPlayer.BisectLeft(ets, r_ - winT), b = SongPlayer.BisectLeft(ets, r_ + winT + 1.0);
+                        for (int idx = a; idx < b; idx++)
+                        {
+                            if (claimed.Contains(idx) || Sess.Results.ContainsKey(idx) || tr.Events[idx].Playable().Count == 0) continue;
+                            if (Player.HasLoop && !(Player.Loop.a <= ets[idx] && ets[idx] < Player.Loop.b)) continue;
+                            double d = r_ - ets[idx];
+                            if (best == null || Math.Abs(d) < Math.Abs(best.Value.d)) best = (idx, d);
+                        }
+                    }
+                    if (best != null)
+                    {
+                        int bi = best.Value.idx;
+                        claimed.Add(bi);
+                        bool chord = tr.Events[bi].Playable().Count > 1;
+                        onsets.Add(new Onset { Idx = bi, Dt = best.Value.d / tps * 1000.0, Eval = tf + (chord ? 0.18 : 0.10) });
+                    }
+                }
+            }
+            scanT = now - 128.0 / rate;
+            foreach (var o in onsets.ToList())
+            {
+                string id = $"reto_{o.Idx}";
+                var notes = ChordUtil.ExpectedNotes(tr, tr.Events[o.Idx]);
+                if (!o.Sent)
+                {
+                    if (now >= o.Eval) { SubmitListen(id, notes); o.Sent = true; }
+                    continue;
+                }
+                var r = Ana.Take(id);
+                if (r == null) continue;
+                onsets.Remove(o);
+                double? cents = null;
+                string ptier = "";
+                var ex = new List<int>();
+                if (notes.Count == 1)
+                {
+                    if (r.F > 0.0)
+                    {
+                        cents = CentsVs(r.F, Chords.MidiFreq(notes[0].Midi));
+                        ptier = GameSession.TierCents(cents.Value);
+                    }
+                }
+                else if (r.Ok) { ptier = "good"; ex = r.Extras; }
+                Score(o.Idx, GameSession.Worst(GameSession.TierTiming(o.Dt), ptier), o.Dt, cents, ex);
+            }
+            double lim = TickAt(now) - winT;
+            while (missPtr < tr.Events.Count && tr.Events[missPtr].Tick < lim)
+            {
+                int i2 = missPtr++;
+                if (!Sess.Results.ContainsKey(i2) && !claimed.Contains(i2) && tr.Events[i2].Playable().Count > 0) Score(i2, "miss");
+            }
+        }
+
+        public void FinalizePass()
+        {
+            var tr = Player.Track;
+            double now = Time.GetTicksMsec() / 1000.0;
+            if (tr == null) return;
+            int lo = Player.HasLoop ? Player.Loop.a : tr.Measures[0].Start;
+            int hi = Player.HasLoop ? Player.Loop.b : tr.EndTick;
+            var idxs = new List<int>();
+            for (int i = 0; i < tr.Events.Count; i++)
+            {
+                var e = tr.Events[i];
+                if (e.Tick >= lo && e.Tick < hi && e.Playable().Count > 0) idxs.Add(i);
+            }
+            if (app.Mode != 0 && idxs.Count > 0)
+            {
+                foreach (int i in idxs) if (!Sess.Results.ContainsKey(i)) Score(i, "miss");
+                bool allMiss = idxs.All(i => Sess.Results[i].Grade == "miss");
+                if (allMiss) { Sess.BannerText = I18n.T("Pass without playing a single note: it doesn't count"); Sess.BannerUntil = now + 3.0; }
+                else RecordPass(tr, idxs, now);
+            }
+            Sess.NewPass();
+            onsets.Clear(); claimed.Clear();
+            missPtr = SongPlayer.BisectLeft(Player.EventTicks, lo);
+            app.Game?.UpdateHud();
+        }
+
+        void RecordPass(STrack tr, List<int> idxs, double now)
+        {
+            double acc = Sess.Accuracy(idxs.Count);
+            int stars = GameSession.StarsFor(acc);
+            var e = Cfg.ProgEntry(app.ProgressKey, true);
+            var meas = new Dictionary<int, (double sum, int n)>();
+            foreach (int i in idxs)
+            {
+                int m = tr.Events[i].Measure;
+                meas.TryGetValue(m, out var a);
+                a.sum += GameSession.Grades[Sess.Results[i].Grade].Weight; a.n++;
+                meas[m] = a;
+            }
+            var mo = e["measures"] as JsonObject ?? new JsonObject();
+            e["measures"] = mo;
+            foreach (var kv in meas)
+            {
+                int pct = (int)Math.Round(100.0 * kv.Value.sum / kv.Value.n);
+                mo[kv.Key.ToString()] = Math.Max(Cfg.EI(mo, kv.Key.ToString()), pct);
+            }
+            bool record = Sess.Score > Cfg.EI(e, "best_score");
+            int prevAcc = Cfg.EI(e, "best_acc");
+            e["plays"] = Cfg.EI(e, "plays") + 1;
+            e["best_score"] = Math.Max(Cfg.EI(e, "best_score"), Sess.Score);
+            e["best_acc"] = Math.Max(Cfg.EI(e, "best_acc"), (int)Math.Round(acc));
+            e["stars"] = Math.Max(Cfg.EI(e, "stars"), stars);
+            long xp0 = Cfg.Xp;
+            Cfg.Xp = xp0 + Sess.Score;
+            int l0 = Cfg.LevelOf(xp0).lvl, l1 = Cfg.LevelOf(xp0 + Sess.Score).lvl;
+            var sum = new RunSummary { Acc = acc, Stars = stars, Score = Sess.Score, MaxCombo = Sess.MaxCombo, Counts = new(Sess.Counts), Record = record, LevelUp = l1 > l0 ? l1 : 0 };
+            Sess.Summary = sum;
+            Sess.SummaryUntil = now + 6.0;
+            if (!Player.HasLoop)
+            {
+                foreach (var mm in tr.Measures)
+                    sum.Meas.Add((mm.Number, meas.TryGetValue(mm.Number, out var a2) ? (int)Math.Round(100.0 * a2.sum / a2.n) : -1));
+                var lv = Cfg.LevelOf(xp0 + Sess.Score);
+                sum.Full = true;
+                sum.Title = app.Song?.Title ?? ""; sum.Artist = app.Song?.Artist ?? ""; sum.Track = app.Game?.CurrentTrackName ?? "";
+                sum.PrevAcc = prevAcc; sum.XpBefore = xp0; sum.XpAfter = xp0 + Sess.Score; sum.Lvl = lv.lvl; sum.LvlLo = lv.lo; sum.LvlHi = lv.hi;
+                Sess.SummaryUntil = 0.0;
+                app.ShowResult(sum);
+            }
+            if (Cfg.GetB("auto_speed", false) && acc >= 90.0 && app.SpeedPct < 100.0)
+            {
+                app.SpeedPct = Math.Min(100.0, app.SpeedPct + 5.0);
+                Sess.BannerText = I18n.F("⚡ Mastered! Speed up to %d %%", (int)app.SpeedPct); Sess.BannerUntil = now + 4.0;
+            }
+            Cfg.SaveProgress();
+            app.Game?.RefreshTimeline();
+        }
+    }
+}
