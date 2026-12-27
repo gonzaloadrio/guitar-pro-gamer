@@ -46,7 +46,8 @@ namespace GuitarProGamer
             if (app.Game.Immersive)
             {
                 double start = tr.Measures[0].Start;
-                float fraction = (float)Math.Clamp((player.Pos - start) / Math.Max(1, tr.EndTick - start), 0, 1);
+                double displayTick = player.WaitMode ? player.LearnPosition() : player.Pos;
+                float fraction = (float)Math.Clamp((displayTick - start) / Math.Max(1, tr.EndTick - start), 0, 1);
                 const float margin = 30, lineY = 37;
                 string score = app.Mode switch
                 {

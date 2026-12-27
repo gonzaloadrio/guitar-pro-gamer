@@ -22,7 +22,12 @@ namespace GuitarProGamer
                 foreach (var e in t.Events)
                 {
                     var ns = new JsonArray();
-                    foreach (var n in e.Notes) ns.Add(new JsonArray(n.String, n.Fret, n.Midi, n.Kind, n.Finger));
+                    foreach (var n in e.Notes)
+                    {
+                        var note = new JsonArray(n.String, n.Fret, n.Midi, n.Kind, n.Finger);
+                        if (n.Bend > 0) note.Add(Math.Round(n.Bend, 2));    // optional: older files have five values
+                        ns.Add(note);
+                    }
                     evs.Add(new JsonArray(e.Tick, e.Dur, ns, e.Text, e.Measure, e.Chord, e.Stroke, e.StrokeAuto));
                 }
                 var tun = new JsonArray(); foreach (var m in t.Tuning) tun.Add(m);
@@ -72,7 +77,7 @@ namespace GuitarProGamer
                 foreach (var e in (JsonArray)td["events"])
                 {
                     var ev = new SEvent { Tick = I(e[0]), Dur = I(e[1]) };
-                    foreach (var n in (JsonArray)e[2]) ev.Notes.Add(new SNote(I(n[0]), I(n[1]), I(n[2]), S(n[3]), I(n[4])));
+                    foreach (var n in (JsonArray)e[2]) ev.Notes.Add(new SNote(I(n[0]), I(n[1]), I(n[2]), S(n[3]), I(n[4])) { Bend = ((JsonArray)n).Count > 5 ? Cfg.Num(n[5]) : 0 });
                     ev.Text = S(e[3]); ev.Measure = I(e[4]); ev.Chord = S(e[5]); ev.Stroke = S(e[6]); ev.StrokeAuto = e[7].GetValue<bool>();
                     tr.Events.Add(ev);
                 }

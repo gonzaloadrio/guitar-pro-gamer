@@ -9,6 +9,7 @@ namespace GuitarProGamer
     public partial class SynthBank : Node
     {
         const int Mix = 48000, MidiMin = 28, MidiMax = 90;
+        const double BendStart = 0.08, BendTime = 0.22;     // seconds: pluck first, then push the string
         readonly Dictionary<int, AudioStreamWav> _notes = new();
         AudioStreamWav _clickHi, _clickLo;
         readonly List<AudioStreamPlayer> _voices = new(), _clickers = new();
@@ -22,16 +23,23 @@ namespace GuitarProGamer
             Format = AudioStreamWav.FormatEnum.Format16Bits, MixRate = Mix, Stereo = false, Data = data
         };
 
-        static byte[] MakeNoteData(int midi)
+        readonly Dictionary<(int midi, int quarters), AudioStreamWav> _bent = new();
+
+        /// <summary>A plucked tone; with a bend it starts at the fretted pitch and slides up to the bent one.</summary>
+        static byte[] MakeNoteData(int midi, double bend = 0)
         {
             double f = Chords.MidiFreq(midi);
             int n = (int)(Mix * 1.6);
             var d = new byte[n * 2];
+            double turns = 0;           // accumulated phase, so that the pitch can move without clicks
             for (int i = 0; i < n; i++)
             {
                 double t = (double)i / Mix;
+                double ramp = Math.Clamp((t - BendStart) / BendTime, 0.0, 1.0);
+                double phase = bend > 0 ? turns : f * t;
+                turns += f * Math.Pow(2.0, bend * ramp * ramp * (3 - 2 * ramp) / 12.0) / Mix;
                 double env = Math.Min(1.0, t * 400.0) * Math.Exp(-t * 2.6);
-                double s = env * (Math.Sin(2 * Math.PI * f * t) + 0.45 * Math.Sin(2.0 * 2 * Math.PI * f * t) + 0.2 * Math.Sin(3.0 * 2 * Math.PI * f * t)) * 0.22;
+                double s = env * (Math.Sin(2 * Math.PI * phase) + 0.45 * Math.Sin(2.0 * 2 * Math.PI * phase) + 0.2 * Math.Sin(3.0 * 2 * Math.PI * phase)) * 0.22;
                 short v = (short)(Math.Clamp(s, -1.0, 1.0) * 32000.0);
                 d[i * 2] = (byte)(v & 0xFF); d[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
             }
@@ -81,9 +89,15 @@ namespace GuitarProGamer
 
         readonly Dictionary<int, byte[]> _pending = new();
 
-        AudioStreamWav NoteStream(int midi)
+        internal AudioStreamWav NoteStream(int midi, double bend = 0)
         {
             midi = Math.Clamp(midi, MidiMin, MidiMax);
+            if (bend > 0)
+            {
+                var key = (midi, (int)Math.Round(bend * 2));
+                if (!_bent.TryGetValue(key, out var bent)) _bent[key] = bent = Wav(MakeNoteData(midi, key.Item2 / 2.0));
+                return bent;
+            }
             AudioStreamWav w;
             byte[] data = null;
             lock (_lock)
@@ -97,11 +111,11 @@ namespace GuitarProGamer
             return w;
         }
 
-        public void Note(int midi, double delay = 0.0)
+        public void Note(int midi, double delay = 0.0, double bend = 0)
         {
             var pl = _voices[_next];
             _next = (_next + 1) % _voices.Count;
-            pl.Stream = NoteStream(midi);
+            pl.Stream = NoteStream(midi, bend);
             pl.VolumeDb = (float)VolumeDb;
             if (delay > 0.0) GetTree().CreateTimer(delay).Timeout += () => pl.Play();
             else pl.Play();
@@ -128,7 +142,7 @@ namespace GuitarProGamer
 
         public void PlayEvent(SEvent ev)
         {
-            foreach (var n in ev.Playable()) Note(n.Midi);
+            foreach (var n in ev.Playable()) Note(n.Midi, bend: n.Bend);
         }
 
         public override void _ExitTree() { _thread?.Join(200); }

@@ -32,6 +32,65 @@ namespace GuitarProGamer
             Check(LibraryTracks.SearchText("AC/DC") == LibraryTracks.SearchText("acdc"), "artist punctuation");
         }
 
+        void RocksmithChecks()
+        {
+            GD.Print("== Rocksmith library");
+            var song = new CatalogEntry { Source = "psarc" };
+            var json = """{"Entries":{"lead":{"Attributes":{"ArtistName":"Artist","SongName":"Sample","SongYear":2020,"SongAverageTempo":95.5,"SongLength":83}}}}""";
+            Check(RocksmithCatalog.ReadMetadata(System.Text.Encoding.UTF8.GetBytes(json), song) &&
+                song.Title == "Sample" && song.Artist == "Artist" && song.Year == "2020" &&
+                song.Bpm == 95.5 && song.Duration == 83 && song.Unconverted, "manifest metadata is searchable without a playable track");
+            var package = new Psarc { Names = new[] { "songs/arr/sample_vocals.xml", "songs/bin/generic/sample_lead.sng" } };
+            Check(RsConverter.HasSng(package) && RsConverter.Arrangements(package).Count == 0, "vocals XML cannot supply guitar notes");
+            package.Names = new[] { "songs/arr/sample_bass.xml", "songs/bin/generic/sample_bass.sng" };
+            Check(RsConverter.Arrangements(package).Count == 1, "prefer convertible XML when both formats exist");
+
+            package.Names = new[] { "songs/bin/macos/sample_lead.sng", "songs/bin/generic/sample_lead.sng", "songs/bin/generic/sample_vocals.sng" };
+            Check(RsConverter.SngArrangements(package).Count == 1, "one SNG arrangement per platform pair");
+            var plain = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 };
+            var iv = System.Linq.Enumerable.Repeat((byte)255, 16).ToArray();   // the counter must carry
+            Check(RsSng.Ctr(RsSng.Ctr(plain, iv), iv).SequenceEqual(plain), "SNG cipher round trip");
+            Check(RsSng.Parse(new byte[64], false).data == null, "reject damaged SNG");
+
+            double e3 = Chords.MidiFreq(52);
+            Check(Math.Abs(GameJudge.CentsVs(Chords.MidiFreq(54), e3, 2)) < 1 && Math.Abs(GameJudge.CentsVs(e3, e3, 2) + 200) < 1,
+                "a bend aims at the bent pitch");
+            var one = new System.Collections.Generic.List<SNote> { new(6, 12, 52) { Bend = 2 } };
+            AnalysisResult Hz(int midi) => new() { F = Chords.MidiFreq(midi) };
+            var listen = new BendListen { Until = 1 };
+            Check(!listen.Feed(Hz(52), one, .1) && !listen.Feed(Hz(53), one, .2) && listen.Feed(Hz(54), one, .3) && listen.Ok, "a bend passes once it gets there");
+            listen = new BendListen { Until = 1 };
+            Check(!listen.Feed(Hz(52), one, .1) && listen.Feed(Hz(52), one, 1.1) && !listen.Ok, "not bending fails");
+            Check(BendListen.Tolerance(.5) < 50, "not even a quarter bend can be skipped");
+
+            var bent = new SSong { Tracks = { new STrack { Name = "t", Tuning = new() { 64, 59, 55, 50, 45, 40 }, Measures = { new SMeasure() },
+                Events = { new SEvent { Tick = 960, Dur = 480, Notes = { new SNote(6, 12, 52) { Bend = 2 }, new SNote(5, 2, 47) } } } } } };
+            string file = System.IO.Path.GetTempFileName();
+            SongIO.Save(bent, file);
+            var back = SongIO.LoadFile(file).song.Tracks[0].Events[0].Notes;
+            System.IO.File.Delete(file);
+            Check(back[0].Bend == 2 && back[1].Bend == 0 && back[0].Copy().Bend == 2, "bends survive saving");
+
+            string dir = System.IO.Directory.CreateTempSubdirectory("gpg-catalog-").FullName;
+            string[] paths = { "sample_m.psarc", "sample_p.psarc", "other_m.psarc", "other_m.psarc" };
+            string converted = dir.PathJoin("sample_p");
+            string output = converted.PathJoin("cancion.rsong");
+            try
+            {
+                Check(RocksmithCatalog.Pending(paths, dir).Order().SequenceEqual(new[] { "other_m.psarc", "sample_p.psarc" }),
+                    "one row per platform pair and keep standalone Mac packages");
+                System.IO.Directory.CreateDirectory(converted);
+                System.IO.File.WriteAllText(output, "");
+                Check(RocksmithCatalog.Pending(paths, dir).Single() == "other_m.psarc", "a conversion replaces both platform entries");
+            }
+            finally
+            {
+                System.IO.File.Delete(output);
+                if (System.IO.Directory.Exists(converted)) System.IO.Directory.Delete(converted);
+                System.IO.Directory.Delete(dir);
+            }
+        }
+
         void TuningChecks()
         {
             GD.Print("== guided tuner");
@@ -162,6 +221,142 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void AttackChecks()
+        {
+            GD.Print("== repeated notes");
+            foreach (int fs in new[] { 44100, 48000, 96000 })
+            {
+                var detector = new AttackDetector();
+                var block = new float[(int)Math.Round(fs * AttackDetector.BlockSeconds)];
+                int attacks = 0;
+                for (int k = 0; k < 160; k++)
+                {
+                    for (int j = 0; j < block.Length; j++)
+                    {
+                        double t = (k * block.Length + j) / (double)fs;
+                        double phase = 2 * Math.PI * 82.41 * t;
+                        double amp = .1 * Math.Exp(-t) * (1 + .18 * Math.Cos(2 * Math.PI * 6 * t));
+                        if (k >= 44 && k < 49) amp *= .2;
+                        if (k >= 120 && k < 126) amp = 0;
+                        if (k >= 126) amp *= .45;
+                        // A new pick transient at the same pitch and volume.
+                        double pick = k >= 80 && k < 82 ? .2 * Math.Sin(phase * 32) : 0;
+                        block[j] = (float)(amp * (Math.Sin(phase) + pick));
+                    }
+                    if (detector.Push(block, .004)) attacks++;
+                    if (k == 79) Check(attacks == 1, $"ringing and brief level dip count once at {fs} Hz");
+                    if (k == 119) Check(attacks == 2, $"re-pick without silence at {fs} Hz");
+                }
+                Check(attacks == 3, $"softer attack after muting at {fs} Hz");
+            }
+        }
+
+        void RepeatedTargetChecks()
+        {
+            // At 160 BPM the next eighth note would reach the strings before
+            // the 200 ms Learn window closes.
+            var song = SongEdit.NewSong("Repeated fret", 160, 1);
+            var track = song.Tracks[0];
+            for (int i = 0; i < 3; i++)
+                track.Events.Add(new SEvent { Tick = 960 + i * 480, Dur = 480, Notes = new() { new SNote(5, 2, 47) } });
+            var p = new SongPlayer { WaitMode = true };
+            p.SetSong(song);
+            p.SetTrack(track);
+            p.Play(false);
+            p.Waiting = p.HasSync = true;
+            p.ArmedTime = 10;
+            p.SyncTps = 2560;
+            p.Pos = p.SyncPos = 960 + .195 * p.SyncTps;
+            p.CheckDeadline(10.195, 0, 0);
+            Check(!p.Holding && p.Pos > 1440 && p.VisualPos(0) == 960, "grace keeps repeated targets visually distinct");
+            p.CheckDeadline(10.25, 0, 10.3);
+            Check(!p.Holding && p.VisualPos(.02) == 960, "analysis cannot consume the pending sustain");
+            p.CheckDeadline(10.31, 0, 0);
+            Check(p.Holding && p.Pos == 960 && p.VisualPos(0) == 960, "hold restores the pending note's full duration");
+            p.Pause();
+            Check(p.VisualPos(0) == 960, "pause retains the first repeated note");
+            p.Play(false);
+            p.Release();
+            Check(!p.Waiting && p.Ei == 1 && p.CurrentEvent().Tick - p.Pos == 480, "next repeated note is a full interval away after a hold");
+        }
+
+        void LearnMotionChecks()
+        {
+            // Simulate the pitch/chord analysis finishing with the audio clock
+            // ahead of the pinned fretboard, including a very short interval.
+            foreach (var (bpm, interval, delay) in new[] { (80, 960, .11), (100, 480, .13), (120, 960, .23), (160, 480, .29) })
+            {
+                var song = SongEdit.NewSong("Motion", bpm, 2);
+                var track = song.Tracks[0];
+                int start = track.Measures[0].Start;
+                foreach (int tick in new[] { start, start + interval })
+                    track.Events.Add(new SEvent { Tick = tick, Dur = interval, Notes = new() { new SNote(5, 2, 47) } });
+                var p = new SongPlayer { WaitMode = true };
+                p.SetSong(song);
+                p.SetTrack(track);
+                p.Play(false);
+                p.Waiting = p.HasSync = true;
+                p.SyncTps = bpm * SongModel.TPQ / 60.0;
+                p.Pos = p.SyncPos = start + delay * p.SyncTps;
+                double before = p.VisualPos(0);
+                double clock = p.Pos;
+                p.Release();
+                double previous = p.VisualPos(0);
+                Check(Math.Abs(previous - before) < .001 && p.Pos < start + interval, $"no jump on confirmation at {bpm} bpm");
+                if (delay < SongPlayer.LearnWindow)
+                    Check(Math.Abs(p.Pos - clock) < .001, $"normal confirmation preserves tempo at {bpm} bpm");
+                double release = p.Pos;
+                foreach (int fps in new[] { 30, 60, 100, 144 })
+                {
+                    p.Pos = release;
+                    p.Waiting = false;
+                    previous = p.LearnPosition();
+                    double step = p.SyncTps / fps;
+                    bool smooth = true;
+                    // The next target must be fully in place by the hold deadline.
+                    double deadline = start + interval + p.SyncTps * SongPlayer.LearnWindow;
+                    while (p.Pos < deadline)
+                    {
+                        p.Pos = Math.Min(deadline, p.Pos + step);
+                        if (p.Pos >= start + interval) p.Waiting = true;
+                        double next = p.LearnPosition();
+                        smooth &= next >= previous && next - previous <= 1.4 * step;
+                        previous = next;
+                    }
+                    Check(smooth && previous == start + interval, $"smooth arrival at {bpm} bpm, {fps} fps");
+                }
+
+                p.SeekTick(start);
+                p.Waiting = p.HasSync = true;
+                p.ArmedTime = 10;
+                p.CheckDeadline(11, .12, 0);
+                p.Release();
+                Check(p.VisualPos(.12) == start, "output latency cannot pull a released note backwards");
+                p.SeekTick(start + interval);
+                Check(p.VisualPos(0) == start + interval, "seek clears release motion");
+            }
+
+            var loopSong = SongEdit.NewSong("Last note", 120, 2);
+            var tr = loopSong.Tracks[0];
+            int last = tr.Measures[1].Start - 240;
+            tr.Events.Add(new SEvent { Tick = last, Dur = 240, Notes = new() { new SNote(5, 2, 47) } });
+            var loop = new SongPlayer { WaitMode = true };
+            loop.SetSong(loopSong);
+            loop.SetTrack(tr);
+            loop.SetLoop(1, 1);
+            loop.Play(false);
+            loop.Waiting = true;
+            loop.Pos = loop.Loop.b;
+            loop.SyncTps = 1920;
+            loop.Pause();
+            loop.Play(false);
+            Check(loop.Waiting && loop.VisualPos(0) == last, "pause at the loop boundary retains its pending target");
+            loop.Release();
+            Check(loop.VisualPos(0) == last && loop.Pos < loop.Loop.b, "loop does not restart on confirmation");
+            loop.Pos = loop.Loop.b;
+            Check(loop.VisualPos(0) == loop.Loop.b, "last note reaches its end before the loop wraps");
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -179,6 +374,11 @@ namespace GuitarProGamer
             Check(p.Pos == p.Loop.a && p.Pre.Count == 0, "restart at loop start in Learn");
             p.Waiting = true; p.Release();
             Check(!p.Waiting && p.Ei == 1, "release advances one target");
+            tr.Events.Add(new SEvent { Tick = 960, Dur = 4800 });
+            tr.Events.Add(new SEvent { Tick = 1920, Dur = 480 });
+            p.ReindexEvents();
+            Check(p.FirstStillSounding(4900) == 0 && p.FirstStillSounding(5761) == 2,
+                "long sustain remains visible across shorter notes and bar lines");
             var s = new GameSession();
             s.Add(0, "perfect"); s.Retried.Add(1); s.Add(1, "good"); s.Add(2, "miss");
             Check(s.Completed == 2 && s.FirstTry == 1, "distinguish completed, retried and skipped");
@@ -230,8 +430,12 @@ namespace GuitarProGamer
             Check(PulseInput.FindCapture(captures, 789) == null, "never redirect another client's input");
             EditorChecks();
             LibraryChecks();
+            RocksmithChecks();
             TuningChecks();
             NavChecks();
+            AttackChecks();
+            RepeatedTargetChecks();
+            LearnMotionChecks();
             PracticeChecks();
             var exercise = SongLoader.Load("res://canciones/02_acordes_basicos.gp5").song;
             var stats = SongStats.Compute(exercise);

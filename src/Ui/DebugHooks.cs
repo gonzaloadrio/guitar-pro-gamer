@@ -6,7 +6,7 @@ using Godot;
 namespace GuitarProGamer
 {
     /// <summary>Command-line helpers for automated checks (after "--"): --shot=file.png --frames=N --screen=menu|lib|game --song=path
-    /// --mode=0|1|2 --dlg=amp|tuner|trainer|settings|options|pause|conv --measure=N --sim --lang=en|es</summary>
+    /// --mode=0|1|2 --dlg=amp|tuner|trainer|settings|options|pause|conv|manager|search|audio --measure=N --sim --lang=en|es</summary>
     public class DebugHooks
     {
         readonly Main app;
@@ -31,6 +31,7 @@ namespace GuitarProGamer
                     StartScreen = "menu";
                 }
                 else if (arg == "--practice-test" && OS.GetEnvironment("GPG_TEST") == "1") { practiceTest = true; StartScreen = "game"; }
+                else if (arg == "--converter-test" && OS.GetEnvironment("GPG_TEST") == "1") { converterTest = true; StartScreen = "menu"; }
                 else if (arg == "--library-test" && OS.GetEnvironment("GPG_TEST") == "1") { libraryTest = true; StartScreen = "menu"; }
                 else if (arg.StartsWith("--shot=")) _shot = arg[7..];
                 else if (arg.StartsWith("--frames=")) _frames = int.Parse(arg[9..]);
@@ -44,6 +45,11 @@ namespace GuitarProGamer
                 else if (arg == "--result") _result = true;
                 else if (arg.StartsWith("--simsong=")) _simSong = arg[10..];
                 else if (arg == "--simaudio") _simAudio = true;
+                else if (arg == "--repeat-test" && OS.GetEnvironment("GPG_TEST") == "1")
+                {
+                    _simAudio = repeatTest = true;
+                    StartScreen = "game";
+                }
                 else if (arg == "--timing-test" && OS.GetEnvironment("GPG_TEST") == "1")
                 {
                     timingTest = _simAudio = _wait = true;
@@ -55,6 +61,87 @@ namespace GuitarProGamer
                 else if (arg == "--autoplay") _auto = true;
             }
             if (_shot != "" || _sim) StartScreen ??= "game";
+        }
+
+        bool repeatTest;
+        int repeatMode, sentFrames;
+        double repeatStart, previousFrameTime, previousVisualTick, peakVisualRate;
+
+        // Three identical targets 300 ms apart. The first pluck rings through
+        // target two, with a brief dip, then the string is picked again at 600 ms.
+        void RepeatTest(int frame)
+        {
+            if (frame < 5) return;
+            var p = app.Player;
+            double now = SongPlayer.NowS();
+            if (repeatStart == 0)
+            {
+                app.Eng.SetProcess(false);
+                app.Eng.Running = true;
+                Cfg.Set("latency_ms", 0.0, false);
+                p.Pause();
+                app.Game.SelectMode(++repeatMode);
+                app.Song = SongEdit.NewSong("Repeated attack", 100, 2);
+                app.Shown = app.Song.Tracks[0];
+                for (int i = 0; i < 3; i++)
+                    app.Shown.Events.Add(new SEvent { Tick = SongModel.TPQ + i * 480, Dur = 480,
+                        Measure = 1, Notes = new() { new SNote(5, 0, 45) } });
+                p.SetSong(app.Song); p.SetTrack(app.Shown);
+                p.Metronome = p.GuideOn = false;
+                p.Speed = 1;
+                app.Judge.ResetRun();
+                p.Play(false);
+                repeatStart = previousFrameTime = now;
+                previousVisualTick = p.Pos;
+                peakVisualRate = 0;
+                sentFrames = 0;
+                return;
+            }
+            double rate = app.Eng.MixRate();
+            double elapsed = now - repeatStart;
+            var frames = new Vector2[(int)(elapsed * rate) - sentFrames];
+            for (int i = 0; i < frames.Length; i++)
+            {
+                double t = sentFrames++ / rate;
+                double age = t >= .6 ? t - .6 : t;
+                double envelope = .12 * Math.Exp(-age * 2.4);
+                if (t > .265 && t < .290) envelope *= .22;
+                float sample = (float)(envelope * Math.Sin(2 * Math.PI * 110 * age));
+                frames[i] = new Vector2(sample, sample);
+            }
+            app.Eng.PushInput(frames);
+            if (repeatMode == 1)
+            {
+                double visual = p.VisualPos(0);
+                if (p.Waiting && visual > p.CurrentEvent().Tick)
+                    throw new InvalidOperationException("The fretboard ran past the pending note");
+                // Allow 2 ms for the time between the player update and this hook.
+                double step = (now - previousFrameTime + .002) * p.SyncTps;
+                if (visual < previousVisualTick || visual - previousVisualTick > 1.4 * step)
+                    throw new InvalidOperationException($"Jump on release: {previousVisualTick} to {visual} (step {step})");
+                peakVisualRate = Math.Max(peakVisualRate, (visual - previousVisualTick) / step);
+                previousFrameTime = now;
+                previousVisualTick = visual;
+            }
+            if (p.Holding && p.Pos != p.CurrentEvent().Tick)
+                throw new InvalidOperationException("A hold consumed part of the pending note");
+            if (elapsed < .55) return;
+            if (elapsed < .60 && (app.Sess.Completed != 1 || repeatMode == 1 && (!p.Holding || p.Ei != 1)))
+                throw new InvalidOperationException("Ringing string advanced past a repeated target");
+            if (elapsed < .90) return;
+            var results = app.Sess.Results;
+            bool ok = app.Sess.Completed == 2 && results.ContainsKey(0) &&
+                (repeatMode == 1 ? results.ContainsKey(1) && !results.ContainsKey(2)
+                                 : results.GetValueOrDefault(1)?.Grade == "miss" && results.ContainsKey(2));
+            if (!ok) throw new InvalidOperationException($"Unexpected repeated-note scores in mode {repeatMode}");
+            GD.Print($"[repeat] OK mode {repeatMode}, two attacks, scores " +
+                string.Join(", ", results.Select(r => $"{r.Key}={r.Value.Grade}")));
+            if (repeatMode == 2) app.GetTree().Quit();
+            else
+            {
+                GD.Print($"[repeat] smooth motion, peak normalized step {peakVisualRate:0.00}");
+                repeatStart = 0;
+            }
         }
 
         void SimAudio(int frame)
@@ -247,7 +334,7 @@ namespace GuitarProGamer
             }
         }
 
-        bool libraryTest;
+        bool libraryTest, converterTest;
         void LibraryTest(int frame)
         {
             void Require(bool ok, string step)
@@ -257,6 +344,26 @@ namespace GuitarProGamer
             }
             switch (frame)
             {
+                case 2:
+                    app.Dialogs.Tuner.OpenTuner();
+                    app.Dialogs.Settings.Open();
+                    Require(app.Dialogs.Settings.IsAncestorOf(app.GetViewport().GuiGetFocusOwner()), "keyboard focus inside settings");
+                    app.Dialogs.CloseTop();
+                    Require(app.Dialogs.Tuner.IsAncestorOf(app.GetViewport().GuiGetFocusOwner()), "return focus to tuner");
+                    app.Dialogs.CloseTop();
+                    Require(app.Menu.IsAncestorOf(app.GetViewport().GuiGetFocusOwner()), "return focus to menu");
+                    break;
+                case 4:
+                    app.Dialogs.Amp.Open();
+                    var faders = app.Dialogs.Amp.FindChildren("*", "VSlider", true, false).OfType<VSlider>().ToArray();
+                    Require(faders.Length == AudioEngine.Params.Length, "one fader per amp parameter");
+                    var input = faders[0];
+                    double original = input.Value;
+                    input.Value = 3.5;
+                    Require(app.Eng.P_["input"] == 3.5, "adjust amp input");
+                    input.Value = original;
+                    app.Dialogs.CloseTop();
+                    break;
                 case 6:
                     app.Menu.GuitarMove(GuitarNav.Move.Enter);
                     Require(app.Screen == "game" && app.Mode == 1 && app.Player.Playing && app.Song.Path.EndsWith("00_cuerdas_al_aire.gp5"), "first lesson");
@@ -283,20 +390,107 @@ namespace GuitarProGamer
                     }
                     break;
                 case 16:
-                    var list = app.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First();
-                    var first = list.GetSelected();
-                    Require(first != null && GodotObject.IsInstanceValid(first), "rapid tab changes keep a live selection");
-                    app.Lib.GuitarMove(GuitarNav.Move.Next);
-                    Require(list.GetSelected() != first, "change selection");
-                    app.Lib.GuitarMove(GuitarNav.Move.Prev);
-                    Require(list.GetSelected() == first, "previous song");
-                    var search = app.Lib.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().First(l => l.IsVisibleInTree());
-                    search.Text = "oda alegria";
-                    search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
-                    Require(app.Screen == "game" && app.Song.Path.EndsWith("01_oda_a_la_alegria.gp5"), "search and play without accents");
-                    app.GetTree().Quit();
+                    TestPreview(Require);
                     break;
             }
+        }
+
+        async void TestPreview(Action<bool, string> require)
+        {
+            async System.Threading.Tasks.Task WaitForSound(SongPreview preview, string bus)
+            {
+                for (int i = 0; i < 300; i++)
+                {
+                    await app.ToSignal(app.GetTree(), SceneTree.SignalName.ProcessFrame);
+                    if (!preview.GetChildren().OfType<AudioStreamPlayer>().Any(v => v.Playing && v.GetPlaybackPosition() > .06)) continue;
+                    float peak = AudioServer.GetBusPeakVolumeLeftDb(AudioServer.GetBusIndex(bus), 0);
+                    if (peak > -65)
+                    {
+                        GD.Print($"[library] {bus} preview peak {peak:0.0} dB");
+                        return;
+                    }
+                }
+                throw new InvalidOperationException("Preview did not play audio");
+            }
+
+            try
+            {
+                var before = (app.Song, app.Player.Track, app.Player.Pos, app.ProgressKey, app.Sess.Score);
+                var list = app.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First();
+                var first = list.GetSelected();
+                require(first != null && GodotObject.IsInstanceValid(first), "rapid tab changes keep a live selection");
+                app.Lib.TogglePreview();
+                var preview = app.Lib.Preview;
+                await WaitForSound(preview, "Click");
+                var highway = preview.FindChildren("*", "Node3D", true, false).OfType<Highway3D>().Single();
+                var clock = highway.Player;
+                require(clock.Playing && clock.GuideOn && clock != app.Player && highway.Sess != app.Sess, "independent preview with guide notes");
+                var pause = preview.FindChildren("*", "Button", true, false).Single(b => b is not MenuButton);
+                pause.EmitSignal(Button.SignalName.Pressed);
+                require(!clock.Playing && !preview.GetChildren().OfType<AudioStreamPlayer>().Any(v => v.Playing), "pause silences preview");
+                var seek = preview.FindChildren("*", "HSlider", true, false).OfType<HSlider>().Single();
+                seek.Value = 2;
+                require(!clock.Playing && clock.Pos == clock.Track.Measures[1].Start, "seek to bar 2 while paused");
+                pause.EmitSignal(Button.SignalName.Pressed);
+                require(clock.Playing, "resume preview");
+                var bars = preview.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>().Single().GetPopup();
+                bars.EmitSignal(PopupMenu.SignalName.IdPressed, 1);
+                require(clock.Playing && clock.Pos == clock.Track.Measures[0].Start, "jump to bar from menu while playing");
+                // Never launch the desktop file manager in a headless test.
+                var actions = app.Lib.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>()
+                    .Single(b => b.TooltipText == I18n.T("Song options")).GetPopup();
+                var reveal = app.Lib.RevealFile;
+                string revealed = "";
+                app.Lib.RevealFile = file => { revealed = file; return System.Threading.Tasks.Task.FromResult(Error.Ok); };
+                actions.EmitSignal(PopupMenu.SignalName.AboutToPopup);
+                app.Lib.GuitarMove(GuitarNav.Move.Next);
+                require(list.GetSelected() != first && app.Lib.Preview == null && !clock.Playing, "change selection stops preview");
+                actions.EmitSignal(PopupMenu.SignalName.IdPressed, 1);
+                require(revealed == ProjectSettings.GlobalizePath(clock.Song.Path) && System.IO.File.Exists(revealed),
+                    "show in folder keeps the original song's absolute filename");
+                string original = revealed;
+                actions.EmitSignal(PopupMenu.SignalName.AboutToPopup);
+                actions.EmitSignal(PopupMenu.SignalName.IdPressed, 1);
+                require(revealed != original && System.IO.File.Exists(revealed), "reopening the menu targets the new selection");
+                app.Lib.RevealFile = reveal;
+                app.Lib.GuitarMove(GuitarNav.Move.Prev);
+                require(list.GetSelected() == first, "previous song");
+                app.Lib.TogglePreview();
+                app.Dialogs.Tuner.OpenTuner();
+                require(app.Lib.Preview == null, "opening tuner cancels pending preview");
+                app.Dialogs.Tuner.Close();
+
+                // Use one local synth sample as the backing file, with an empty tab.
+                var song = SongEdit.NewSong("Preview test", bars: 2);
+                song.AudioPath = ProjectSettings.GlobalizePath("user://preview-test.wav");
+                app.Synth.NoteStream(40).SaveToWav(song.AudioPath);
+                SongEdit.BuildBeatTimes(song, 0);
+                string path = "user://preview-test.rsong";
+                require(SongIO.Save(song, path) == "", "save audio fixture");
+                var recorded = new SongPreview(app, path, 0);
+                app.Lib.AddChild(recorded);
+                await WaitForSound(recorded, "Master");
+                var audio = recorded.GetChildren().OfType<AudioStreamPlayer>().Single();
+                require(audio.Playing && audio.Stream.GetLength() > 0, "backing audio without guide notes");
+                recorded.Stop();
+                require(!audio.Playing, "stop silences recording");
+                recorded.QueueFree();
+                app.Dialogs.OpenSearch();
+                app.Dialogs.Search.Lib.TogglePreview();
+                var searchPreview = app.Dialogs.Search.Lib.Preview;
+                await WaitForSound(searchPreview, "Click");
+                app.Dialogs.Search.Close();
+                require(app.Dialogs.Search.Lib.Preview == null && !searchPreview.GetChildren().OfType<AudioStreamPlayer>().Any(v => v.Playing), "closing search stops preview");
+                await app.ToSignal(app.GetTree().CreateTimer(.15), SceneTreeTimer.SignalName.Timeout);
+                require(!GodotObject.IsInstanceValid(searchPreview) && !GodotObject.IsInstanceValid(recorded), "release preview players and viewports");
+                require(before == (app.Song, app.Player.Track, app.Player.Pos, app.ProgressKey, app.Sess.Score), "preview preserves practice state");
+                var search = app.Lib.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().First(l => l.IsVisibleInTree());
+                search.Text = "oda alegria";
+                search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
+                require(app.Screen == "game" && app.Song.Path.EndsWith("01_oda_a_la_alegria.gp5"), "search and play without accents");
+                app.GetTree().Quit();
+            }
+            catch (Exception ex) { GD.PushError(ex.ToString()); app.GetTree().Quit(1); }
         }
 
         bool audioCheck;
@@ -323,6 +517,13 @@ namespace GuitarProGamer
         public void Tick(int frame)
         {
             if (audioCheck) { CheckAudio(); return; }
+            if (repeatTest)
+            {
+                try { RepeatTest(frame); }
+                catch (Exception ex) { GD.PushError(ex.ToString()); app.GetTree().Quit(1); }
+                return;
+            }
+            if (converterTest) { if (frame == 3) ConverterTest.Run(app); return; }
             if (libraryTest)
             {
                 try { LibraryTest(frame); }
@@ -355,9 +556,11 @@ namespace GuitarProGamer
             if (_dlg != "" && frame == 5)
             {
                 var d = app.Dialogs;
-                ModalWindow w = _dlg switch { "amp" => d.Amp, "tuner" => d.Tuner, "trainer" => d.Trainer, "settings" => d.Settings, "options" => d.Options, "pause" => d.Pause, "conv" => d.Conv, "search" => d.Search, "audio" => d.AudioSync, _ => null };
+                ModalWindow w = _dlg switch { "amp" => d.Amp, "tuner" => d.Tuner, "trainer" => d.Trainer, "settings" => d.Settings, "options" => d.Options, "pause" => d.Pause, "conv" => d.Conv, "search" => d.Search, "manager" => d.Manager, "audio" => d.AudioSync, _ => null };
                 w?.Open();
             }
+            if (frame == 9 && OS.GetCmdlineUserArgs().Contains("--preview"))
+                (app.Dialogs.Search.Visible ? app.Dialogs.Search.Lib : app.Lib).TogglePreview();
             if (frame == 6 && OS.GetCmdlineUserArgs().Contains("--dump")) Dump(app.UiRoot, 0);
             if (frame == 6 && _measure > 0 && app.Player.Track != null) { app.Player.SeekMeasure(_measure); if (app.Menu.Visible) app.Menu.Refresh(); }
             if (frame == 7 && _event >= 0 && app.Player.Track != null) app.Player.SeekTick(app.Player.Track.Events[_event].Tick - _back);

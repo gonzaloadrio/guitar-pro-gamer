@@ -12,144 +12,140 @@ namespace GuitarProGamer
         public event Action<string> Action;
         readonly Main app;
         readonly List<Button> _items = new();
-        readonly Label _hint, _levelLbl, _xpLbl, _stats, _eyebrow, _title, _detail;
+        readonly Label _hint, _levelLbl, _xpLbl, _stats, _eyebrow, _title, _secondLine, _detail;
         readonly Button _primary, _signal;
         readonly ProgressBar _levelBar;
         double _hintT;
         bool resume;
+        readonly Action _resizeHero;
 
         public MenuView(Main main)
         {
             app = main;
             SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-            AddChild(UiSkin.Aurora(1));
-            var art = new TextureRect { Texture = GuitarArt(), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore,
-                AnchorLeft = 0.51f, AnchorRight = 0.97f, AnchorTop = 0.075f, AnchorBottom = 0.768f };
-            AddChild(art);
+            AddChild(Stage.Backdrop());
             var col = UiSkin.Col(12);
             col.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-            col.AnchorLeft = .055f; col.AnchorRight = .945f; col.AnchorTop = .05f; col.AnchorBottom = .96f;
+            col.AnchorLeft = .049f; col.AnchorRight = .951f; col.AnchorTop = .044f; col.AnchorBottom = .969f;
             AddChild(col);
-            Label Heading(string text, int size, Color ink)
-            {
-                var l = UiSkin.Lbl(text, size, ink);
-                l.AddThemeFontOverride("font", UiSkin.TitleFont);
-                return l;
-            }
+
             Button Item(string text, string icon, string act)
             {
                 var b = UiSkin.Btn(I18n.T(text), () => Action?.Invoke(act == "start" ? (resume ? "continue" : "lesson") : act), icon);
                 b.FocusMode = FocusModeEnum.All;
-                b.CustomMinimumSize = new Vector2(0, 46);
-                b.AddThemeConstantOverride("h_separation", 10);
-                b.AddThemeStyleboxOverride("normal", UiSkin.Box(new Color("#102338ee"), new Color("#284057"), 12));
+                b.MouseDefaultCursorShape = CursorShape.PointingHand;
+                Tween motion = null;
+                void Highlight()
+                {
+                    if (!b.IsVisibleInTree()) return;
+                    b.PivotOffset = b.Size * .5f;
+                    motion?.Kill();
+                    var scale = b.IsHovered() ? 1.035f : 1;
+                    motion = b.CreateTween();
+                    motion.TweenProperty(b, "scale", Vector2.One * scale, .12).SetTrans(Tween.TransitionType.Quad);
+                }
+                b.MouseEntered += Highlight;
+                b.MouseExited += Highlight;
                 b.SetMeta("act", act);
                 _items.Add(b);
                 return b;
             }
-            _levelLbl = Heading("", 18, UiSkin.Gold);
-            _xpLbl = UiSkin.Lbl("", 13, UiSkin.Text);
-            _levelBar = new ProgressBar { ShowPercentage = false, CustomMinimumSize = new Vector2(214, 7) };
-            var brand = UiSkin.Row(Heading("GUITAR PRO", 23, Colors.White), Heading("GAMER", 23, UiSkin.Accent));
-            col.AddChild(UiSkin.Row(brand, UiSkin.Spacer(), UiSkin.Col(5, UiSkin.Row(_levelLbl, UiSkin.Spacer(), _xpLbl), _levelBar)));
+            _primary = Item("", "play", "start");
+            var library = Item("Library", "record", "library");
+            _signal = Item("", "signal", "settings");
+
+            var brand = UiSkin.Row(Stage.Mark(53), Stage.Heading("Guitar Pro", 34), Stage.Heading("Gamer", 34, Stage.Flame));
+            brand.AddThemeConstantOverride("separation", 6);
+            _levelLbl = Stage.Heading("", 21, Stage.Gold);
+            _xpLbl = UiSkin.Lbl("", 14, Stage.Paper);
+            _levelBar = new ProgressBar { ShowPercentage = false, CustomMinimumSize = new Vector2(188, 6) };
+            _levelBar.AddThemeStyleboxOverride("background", UiSkin.Box(Stage.Rule, null, 0, 0, Vector4.Zero));
+            _levelBar.AddThemeStyleboxOverride("fill", UiSkin.Box(Stage.Gold, null, 0, 0, Vector4.Zero));
+            _signal.AddThemeStyleboxOverride("normal", UiSkin.Box(new Color("#0a111cf5"), Stage.Rule, 3));
+            _signal.AddThemeConstantOverride("h_separation", 9);
+            _signal.CustomMinimumSize = new Vector2(180, 38);
+            _signal.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+            col.AddChild(UiSkin.Row(brand, UiSkin.Spacer(false, 26), _signal, UiSkin.Spacer(),
+                Stage.Group(UiSkin.Col(3, UiSkin.Row(_levelLbl, UiSkin.Spacer(), _xpLbl), _levelBar), new Vector4(16, 8, 16, 10))));
+
             Control Space() => new Control { SizeFlagsVertical = SizeFlags.ExpandFill };
             col.AddChild(Space());
-            _eyebrow = UiSkin.Lbl("", 16, UiSkin.Cyan);
-            _title = Heading("", 54, Colors.White);
+            _eyebrow = Stage.Heading("", 23, Stage.Mint);
+            var stripes = Stage.Heading("///", 23, Stage.Flame);
+            _title = Stage.Heading("", 86);
             _title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _title.MaxLinesVisible = 2;
             _title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            _detail = UiSkin.Lbl("", 17, UiSkin.Text);
+            _secondLine = Stage.Heading("", 80, Stage.Flame);
+            var headline = UiSkin.Col(-22, _title, _secondLine);
+            _title.AddThemeColorOverride("font_shadow_color", new Color("#03070fcc"));
+            _title.AddThemeConstantOverride("shadow_offset_y", 5);
+            _detail = UiSkin.Lbl("", 19, new Color("#d7dde3"));
             _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            _primary = Item("", "play", "start");
-            _primary.CustomMinimumSize = new Vector2(195, 58);
-            _primary.AddThemeFontSizeOverride("font_size", 18);
-            _primary.AddThemeStyleboxOverride("normal", UiSkin.Box(UiSkin.Accent, null, 12));
-            _primary.AddThemeStyleboxOverride("hover", UiSkin.Box(UiSkin.Cyan, null, 12));
-            _primary.AddThemeStyleboxOverride("focus", UiSkin.Box(Colors.Transparent, Colors.White, 12, 3));
-            foreach (string state in new[] { "normal", "hover", "focus" })
-            {
-                _primary.AddThemeColorOverride("icon_" + state + "_color", UiSkin.Bg);
-                _primary.AddThemeColorOverride(state == "normal" ? "font_color" : "font_" + state + "_color", UiSkin.Bg);
-            }
-            var library = Item("Library", "folder", "library");
-            library.CustomMinimumSize = new Vector2(170, 58);
-            library.AddThemeFontSizeOverride("font_size", 18);
-            var hero = UiSkin.Col(10, _eyebrow, _title, _detail, new Control(), UiSkin.Row(_primary, library));
+            _primary.CustomMinimumSize = new Vector2(228, 62);
+            library.CustomMinimumSize = new Vector2(188, 62);
+            Stage.ActionStyle(_primary, 26);
+            Stage.ActionStyle(library, 26, false);
+            var actions = UiSkin.Row(_primary, library);
+            actions.AddThemeConstantOverride("separation", 18);
+            _stats = UiSkin.Lbl("", 14, Stage.Gold);
+            _stats.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            var hero = UiSkin.Col(10, UiSkin.Row(stripes, _eyebrow), headline, _detail, new Control(), actions, _stats);
             hero.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
             col.AddChild(hero);
             void ResizeHero()
             {
-                hero.CustomMinimumSize = new Vector2(Size.X * 0.46f, 0);
-                _title.AddThemeFontSizeOverride("font_size", (int)Math.Clamp(Size.X * .046, 38, 68));
+                float width = Math.Clamp(Size.X * .39f, 465, 600);
+                hero.CustomMinimumSize = new Vector2(width, 0);
+                int fontSize = (int)(width * .158f);
+                _title.AddThemeFontSizeOverride("font_size", resume ? (int)(width * .118f) : fontSize);
+                _secondLine.AddThemeFontSizeOverride("font_size", fontSize);
+                headline.AddThemeConstantOverride("separation", -fontSize / 4);
             }
             Resized += ResizeHero;
+            _resizeHero = ResizeHero;
             ResizeHero();
             col.AddChild(Space());
-            _signal = Item("Check input", "gear", "settings");
-            _stats = UiSkin.Lbl("", 15, UiSkin.Cyan);
-            col.AddChild(UiSkin.Row(_signal, UiSkin.Spacer(), _stats));
+
             var dock = UiSkin.Row();
+            dock.AddThemeConstantOverride("separation", 3);
             foreach (var b in new[] { Item("Tuner", "tuner", "tuner"), Item("Chord trainer", "trainer", "trainer"),
-                Item("Amp", "amp", "amp"), Item("Song options", "menu", "opts"), Item("Settings", "gear", "settings"), Item("Quit", "power", "quit") })
+                Item("Amp", "amp", "amp"), Item("Song options", "sliders", "opts"), Item("Settings", "gear", "settings"), Item("Quit", "power", "quit") })
             {
                 b.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-                b.CustomMinimumSize = new Vector2(0, 56);
+                b.CustomMinimumSize = new Vector2(0, 72);
+                b.Text = b.Text.ToUpperInvariant();
+                b.AddThemeFontOverride("font", Stage.Display);
+                b.AddThemeFontSizeOverride("font_size", 20);
+                b.AddThemeConstantOverride("h_separation", 10);
+                b.AddThemeConstantOverride("icon_max_width", 24);
+                var tile = UiSkin.Box(new Color("#101a28f7"), Stage.Rule, 2);
+                tile.BorderWidthTop = 3;
+                b.AddThemeStyleboxOverride("normal", tile);
+                b.AddThemeStyleboxOverride("hover", UiSkin.Box(Stage.Field, Stage.Mint, 2));
                 dock.AddChild(b);
             }
             col.AddChild(dock);
-            _hint = UiSkin.Lbl("", 14, UiSkin.Dim.Lightened(0.32f));
-            col.AddChild(_hint);
+            _hint = UiSkin.Lbl("", 13, Stage.Muted);
+            _hint.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            var guitar = UiSkin.Lbl(I18n.T("With the guitar:  1st string ↑      6th string ↓      strum all the strings = select"), 13, Stage.Muted);
+            col.AddChild(Stage.Group(UiSkin.Row(_hint, guitar), new Vector4(10, 5, 10, 5)));
+            guitar.Visible = Cfg.GetB("guitar_nav", true);
+            VisibilityChanged += () => guitar.Visible = Cfg.GetB("guitar_nav", true);
+            app.Ready += () => app.Dialogs.Settings.Closed += () => guitar.Visible = Cfg.GetB("guitar_nav", true);
+            // Up/down follows the same sequence as guitar navigation, including the horizontal dock.
+            for (int i = 0; i < _items.Count; i++)
+            {
+                _items[i].FocusNeighborBottom = _items[i].GetPathTo(_items[(i + 1) % _items.Count]);
+                _items[i].FocusNeighborTop = _items[i].GetPathTo(_items[(i + _items.Count - 1) % _items.Count]);
+            }
             SetHint();
-        }
-
-        // Resolution independent illustration. The string runs and fret spacing follow the neck.
-        static Texture2D GuitarArt()
-        {
-            var svg = new System.Text.StringBuilder("""
-                <svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
-                <defs>
-                <linearGradient id="finish" x2="0.85" y2="1">
-                <stop stop-color="#bffbff"/><stop offset=".13" stop-color="#30dcf2"/><stop offset=".38" stop-color="#167fba"/>
-                <stop offset=".8" stop-color="#13284e"/><stop offset="1" stop-color="#0a112c"/></linearGradient>
-                </defs>
-                <g transform="translate(300 300) rotate(34) translate(-300 -300)">
-                <path d="M288 115 L259 83 L266 28 Q273 -6 319 -10 Q335 -10 329 15 L314 115 Z" fill="#122945" stroke="#81f6ff" stroke-width="3"/>
-                <path d="M278 378 C242 361 242 303 249 272 Q253 244 233 253 C172 280 190 350 194 383 C204 425 138 437 153 526 C170 630 407 645 440 549 C470 461 392 436 401 391 Q418 313 389 314 C367 313 386 385 323 378Z" fill="url(#finish)" stroke="#071831" stroke-width="11"/>
-                <path d="M233 260 C182 294 201 356 201 387 C199 439 127 453 174 548" stroke="#9ef7ff" stroke-width="4" fill="none"/>
-                <path d="M282 387 Q321 404 373 372 C362 421 393 465 409 498 Q414 524 378 518 L269 475 L245 409 L255 335Z" fill="#09182e" stroke="#81bdd3" stroke-width="2"/>
-                <path d="M285 108 H315 L323 396 H277Z" fill="#112239" stroke="#080f21" stroke-width="6"/>
-                <path d="M284 109 H316" stroke="#f8ebc7" stroke-width="6"/>
-                <rect x="266" y="406" width="68" height="21" rx="5" fill="#b9dae5"/>
-                <rect x="266" y="447" width="68" height="21" rx="5" fill="#b9dae5"/>
-                <rect x="265" y="483" width="70" height="14" rx="3" fill="#080f21" stroke="#b9dae5" stroke-width="3"/>
-                <g fill="#071126" stroke="#b9dae5" stroke-width="3"><circle cx="359" cy="454" r="10"/><circle cx="381" cy="488" r="10"/></g>
-                """);
-            for (int i = 1; i <= 22; i++)
-            {
-                int y = 110 + (int)(393 * (1 - Math.Pow(2, -i / 12.0)));
-                int w = 15 + (y - 110) / 36;
-                svg.Append($"<path d='M{300-w} {y}h{w*2}' stroke='#a6bfce' stroke-width='2'/>");
-                if (i is 3 or 5 or 7 or 9 or 12 or 15 or 17 or 19 or 21) svg.Append($"<circle cx='300' cy='{y-6}' r='3' fill='#d2fdff'/>");
-            }
-            for (int i = 0; i < 6; i++)
-            {
-                int y = 10 + i * 14, x = 278 - i * 2;
-                svg.Append($"<circle cx='{x-15}' cy='{y}' r='7' fill='#ddebf4' stroke='#081831' stroke-width='3'/><circle cx='{x}' cy='{y}' r='5' fill='#adbfc9'/>");
-                svg.Append($"<path d='M{x} {y} L{288+i*5} 110 L{280+i*8} 491' fill='none' stroke='#ebfcff' stroke-width='1' opacity='.72'/>");
-            }
-            svg.Append("</g></svg>");
-            using var image = new Image();
-            image.LoadSvgFromString(svg.ToString(), 2);
-            return ImageTexture.CreateFromImage(image);
         }
 
         void SetHint()
         {
             _hint.Text = I18n.T("↑ ↓  Move      Enter  Select      F11  Fullscreen");
-            if (Cfg.GetB("guitar_nav", true)) _hint.Text += "\n" + I18n.T("With the guitar:  1st string ↑      6th string ↓      strum all the strings = select");
-            _hint.AddThemeColorOverride("font_color", UiSkin.Dim.Lightened(.32f));
+            _hint.AddThemeColorOverride("font_color", Stage.Muted);
         }
 
         public override void _Process(double dt)
@@ -157,7 +153,7 @@ namespace GuitarProGamer
             if (!IsVisibleInTree()) return;
             bool signal = app.Eng.Running && app.Eng.InPeak > 0.002;
             _signal.Text = I18n.T(!app.Eng.Running ? "Audio off" : signal ? "Input detected" : "Check input");
-            _signal.Modulate = signal ? UiSkin.Green : Colors.White;
+            _signal.Modulate = signal ? Stage.Mint : Colors.White;
             if (_hintT > 0 && (_hintT -= dt) <= 0) SetHint();
         }
 
@@ -182,7 +178,7 @@ namespace GuitarProGamer
             Flash(m == GuitarNav.Move.Next ? I18n.T("♪ 6th string: down") : I18n.T("♪ 1st string: up"));
         }
 
-        void Flash(string t) { _hint.Text = t + "\n "; _hint.AddThemeColorOverride("font_color", UiSkin.Gold); _hintT = 1.2; }
+        void Flash(string t) { _hint.Text = t; _hint.AddThemeColorOverride("font_color", Stage.Gold); _hintT = 1.2; }
 
         public void Refresh()
         {
@@ -190,12 +186,17 @@ namespace GuitarProGamer
             resume = app.Song != null && p.Track != null && !p.Finished &&
                 (Cfg.GetStrList("recent_songs").Contains(SongCatalog.KeyFor(app.Song.Path)) || p.Pos > p.Track.Measures[0].Start);
             _eyebrow.Text = I18n.T(resume ? "LAST SESSION" : "FIRST LESSON");
-            _title.Text = resume ? app.Song.Title : I18n.T("Play your first note");
-            _title.TooltipText = _title.Text;
+            var lesson = I18n.T("Play your\nfirst note").Split('\n');
+            _title.Uppercase = !resume;
+            _title.Text = resume ? app.Song.Title : lesson[0];
+            _secondLine.Visible = !resume;
+            _secondLine.Text = lesson.ElementAtOrDefault(1) ?? "";
+            _title.TooltipText = resume ? _title.Text : "";
+            _resizeHero();
             _detail.Text = resume ? I18n.F("Bar %d of %d", Math.Max(1, p.Track.Measures.FindLastIndex(m => m.Start <= p.Pos) + 1), p.Track.Measures.Count)
                 + $"   ·   {app.SpeedPct:0} %   ·   " + I18n.T(new[] { "Listen", "Learn", "Challenge" }[app.Mode])
                 : I18n.T("Start with open strings. The song waits for you.");
-            _primary.Text = I18n.T(resume ? "Resume" : "Start lesson");
+            _primary.Text = I18n.T(resume ? "Resume" : "Start lesson").ToUpperInvariant();
             var lv = Cfg.LevelOf(Cfg.Xp);
             _levelLbl.Text = I18n.F("LEVEL %d", lv.lvl);
             _levelBar.MaxValue = lv.hi - lv.lo; _levelBar.Value = Cfg.Xp - lv.lo;
@@ -209,8 +210,11 @@ namespace GuitarProGamer
                 string key = kv.Key.Split('#')[0];
                 best[key] = Math.Max(best.GetValueOrDefault(key), Cfg.EI(e, "stars"));
             }
+            _stats.Visible = plays > 0;
             _stats.Text = plays > 0 ? I18n.F("%d songs played · %d plays · %d stars earned", best.Count, plays, best.Values.Sum()) : "";
             SetHint();
+            Modulate = new Color(1, 1, 1, .6f);
+            CreateTween().TweenProperty(this, "modulate", Colors.White, .18);
             _primary.CallDeferred("grab_focus");
         }
     }
@@ -225,46 +229,60 @@ namespace GuitarProGamer
         readonly Button retry, review;
         readonly Control heat;
         readonly ProgressBar xp;
+        Tween xpTween;
         RunSummary summary;
-        int selected;
+        int selFrom = -1, selTo = -1;   // marked bars (0-based); -1 = none
+        int anchor = -1;                // bar where the mouse drag started
 
         public ResultView()
         {
             SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             Visible = false; MouseFilter = MouseFilterEnum.Stop;
-            AddChild(new ColorRect { Color = new Color("#030912df") }.With(c => c.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect)));
-            var center = new CenterContainer(); center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); AddChild(center);
-            var card = new PanelContainer { CustomMinimumSize = new Vector2(670, 0) };
-            card.AddThemeStyleboxOverride("panel", UiSkin.Box(new Color("#0c1729"), new Color("#284559"), 20, 1, new Vector4(30, 24, 30, 24)));
+            AddChild(Stage.Backdrop(.27f));
+            var center = new CenterContainer();
+            center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            center.AnchorRight = .61f;
+            AddChild(center);
+            var card = new PanelContainer { CustomMinimumSize = new Vector2(655, 0) };
+            card.AddThemeStyleboxOverride("panel", Stage.Panel(new Vector4(30, 22, 30, 28)));
             center.AddChild(card);
-            var col = UiSkin.Col(12); card.AddChild(col);
-            title = UiSkin.Lbl("", 29, UiSkin.Text);
-            title.AddThemeFontOverride("font", UiSkin.TitleFont);
-            rank = UiSkin.Lbl("", 26, UiSkin.Gold);
-            col.AddChild(UiSkin.Row(title, UiSkin.Spacer(), rank));
-            song = UiSkin.Lbl("", 16, UiSkin.Cyan); song.ClipText = true;
+            var col = UiSkin.Col(14); card.AddChild(col);
+            title = Stage.Heading("", 45);
+            rank = UiSkin.Lbl("", 34, Stage.Gold);
+            col.AddChild(UiSkin.Row(Stage.Mark(45), title, UiSkin.Spacer(), rank));
+            song = UiSkin.Lbl("", 16, Stage.Mint); song.ClipText = true;
             col.AddChild(song);
             var row = UiSkin.Row();
             for (int i = 0; i < 3; i++)
             {
-                stats[i] = UiSkin.Lbl("", 35, UiSkin.Text);
-                captions[i] = UiSkin.Lbl("", 14, UiSkin.Cyan);
-                var cell = UiSkin.Col(0, stats[i], captions[i]); cell.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                stats[i] = Stage.Heading("", 48, i == 0 ? Stage.Mint : Stage.Paper);
+                captions[i] = Stage.Heading("", 18, Stage.Muted);
+                var cell = Stage.Group(UiSkin.Col(-5, stats[i], captions[i]));
+                cell.SizeFlagsHorizontal = SizeFlags.ExpandFill;
                 row.AddChild(cell);
             }
             col.AddChild(row);
-            breakdown = UiSkin.Lbl("", 15, UiSkin.Text); col.AddChild(breakdown);
-            progress = UiSkin.Lbl("", 15, UiSkin.Gold); col.AddChild(progress);
+            breakdown = UiSkin.Lbl("", 15, Stage.Paper); col.AddChild(breakdown);
+            progress = Stage.Heading("", 22, Stage.Gold); col.AddChild(progress);
             xp = new ProgressBar { ShowPercentage = false, CustomMinimumSize = new Vector2(0, 8) }; col.AddChild(xp);
-            advice = UiSkin.Lbl("", 17, UiSkin.Text); col.AddChild(advice);
+            xp.AddThemeStyleboxOverride("fill", UiSkin.Box(Stage.Gold, null, 2, 0, Vector4.Zero));
+            advice = Stage.Heading("", 21);
             heat = new Control { CustomMinimumSize = new Vector2(0, 40), MouseDefaultCursorShape = CursorShape.PointingHand };
             heat.Draw += DrawHeat;
+            // click marks one bar; click and drag marks a stretch
+            int BarAt(float x) => Math.Clamp((int)(x / heat.Size.X * summary.Meas.Count), 0, summary.Meas.Count - 1);
             heat.GuiInput += e =>
             {
-                if (e is InputEventMouseButton m && m.Pressed && m.ButtonIndex == MouseButton.Left && summary.Meas.Count > 0)
-                    SelectBar(Math.Clamp((int)(m.Position.X / heat.Size.X * summary.Meas.Count), 0, summary.Meas.Count - 1));
+                if (summary == null || summary.Meas.Count == 0) return;
+                if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left } m)
+                {
+                    if (m.Pressed) SelectBars(anchor = BarAt(m.Position.X), anchor);
+                    else anchor = -1;
+                }
+                else if (e is InputEventMouseMotion mm && anchor >= 0 && (mm.ButtonMask & MouseButtonMask.Left) != 0)
+                    SelectBars(anchor, BarAt(mm.Position.X));
             };
-            col.AddChild(heat);
+            col.AddChild(Stage.Group(UiSkin.Col(6, advice, heat)));
             Button ActionButton(string name, Action act)
             {
                 var b = UiSkin.Btn(I18n.T(name), act);
@@ -272,13 +290,9 @@ namespace GuitarProGamer
                 b.CustomMinimumSize = new Vector2(0, 44);
                 return b;
             }
-            review = ActionButton("Review", () => Review?.Invoke(Math.Max(1, selected), Math.Min(summary.Meas.Count, selected + 2)));
-            review.AddThemeStyleboxOverride("normal", UiSkin.Box(UiSkin.Accent));
-            review.AddThemeColorOverride("font_color", UiSkin.Bg);
-            review.AddThemeColorOverride("font_focus_color", UiSkin.Bg);
-            review.AddThemeColorOverride("font_hover_color", UiSkin.Bg);
-            review.AddThemeStyleboxOverride("hover", UiSkin.Box(UiSkin.Cyan));
-            review.AddThemeStyleboxOverride("focus", UiSkin.Box(Colors.Transparent, Colors.White, 10, 3));
+            review = ActionButton("Review", () => { var (a, b) = ReviewRange(); Review?.Invoke(a, b); });
+            Stage.ActionStyle(review, 24);
+            review.Icon = UiSkin.Icon("play");
             col.AddChild(review);
             retry = ActionButton("↻ Retry", () => Retry?.Invoke());
             col.AddChild(UiSkin.Row(retry, ActionButton("Songs", () => ChooseSong?.Invoke()), ActionButton("Menu", () => GoMenu?.Invoke())));
@@ -299,21 +313,36 @@ namespace GuitarProGamer
             breakdown.Text = I18n.F("%d perfect · %d good · %d ok · %d missed", c["perfect"], c["good"], c["ok"], c["wrong"] + c["miss"]);
             progress.Text = (d.Record ? I18n.T("NEW RECORD!") + "   " : "") +
                 I18n.F(d.LevelUp > 0 ? "LEVEL UP: %d!  +%d XP" : "Level %d · +%d XP", d.Lvl, d.Score);
-            xp.MaxValue = Math.Max(1, d.LvlHi - d.LvlLo); xp.Value = d.XpAfter - d.LvlLo;
+            xp.MaxValue = Math.Max(1, d.LvlHi - d.LvlLo); xp.Value = Math.Clamp(d.XpBefore - d.LvlLo, 0, xp.MaxValue);
+            xpTween?.Kill();
+            xpTween = CreateTween();
+            xpTween.TweenProperty(xp, "value", d.XpAfter - d.LvlLo, .5).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
             int worst = d.Meas.FindIndex(m => m.pct >= 0);
             for (int i = 0; i < d.Meas.Count; i++)
                 if (d.Meas[i].pct >= 0 && d.Meas[i].pct < d.Meas[worst].pct) worst = i;
-            SelectBar(worst >= 0 && d.Meas[worst].pct < 80 ? worst : -1);
+            anchor = -1;
+            int pick = worst >= 0 && d.Meas[worst].pct < 80 ? worst : -1;
+            SelectBars(pick, pick);
             (review.Visible ? review : retry).GrabFocus();
         }
 
-        void SelectBar(int i)
+        void SelectBars(int a, int b)
         {
-            selected = i; review.Visible = i >= 0;
-            advice.Text = i < 0 ? I18n.T("No weak bars: great job!") : I18n.F("Review bar %d", i + 1);
-            review.Text = I18n.F("Practice bars %d–%d", Math.Max(1, i), Math.Min(summary.Meas.Count, i + 2));
+            selFrom = Math.Min(a, b); selTo = Math.Max(a, b); review.Visible = selFrom >= 0;
+            advice.Text = selFrom < 0 ? I18n.T("No weak bars: great job!")
+                : selFrom == selTo ? I18n.F("Review bar %d", selFrom + 1) : I18n.F("Review bars %d–%d", selFrom + 1, selTo + 1);
+            if (selFrom >= 0)
+            {
+                var (from, to) = ReviewRange();
+                review.Text = I18n.F("Practice bars %d–%d", from, to).ToUpperInvariant();
+            }
             heat.QueueRedraw();
         }
+
+        /// <summary>Bar numbers to loop. A single bar gets its neighbours as context; a dragged stretch is kept exactly.</summary>
+        (int from, int to) ReviewRange() => selFrom == selTo
+            ? (Math.Max(1, selFrom), Math.Min(summary.Meas.Count, selFrom + 2))
+            : (selFrom + 1, selTo + 1);
 
         void DrawHeat()
         {
@@ -323,10 +352,10 @@ namespace GuitarProGamer
             {
                 int p = summary.Meas[i].pct;
                 float h = p < 0 ? 4 : 9 + p * 0.25f;
-                Color ink = p < 0 ? UiSkin.Border : p < 70 ? UiSkin.Red : p < 90 ? UiSkin.Gold : UiSkin.Accent;
+                Color ink = p < 0 ? Stage.Rule : p < 70 ? UiSkin.Red : p < 90 ? Stage.Gold : Stage.Mint;
                 heat.DrawRect(new Rect2(i*w, 36-h, Math.Max(1, w-2), h), ink);
-                if (i == selected) heat.DrawRect(new Rect2(i*w, 0, Math.Max(1, w-1), 40), Colors.White, false, 2);
             }
+            if (selFrom >= 0) heat.DrawRect(new Rect2(selFrom*w, 0, Math.Max(1, (selTo-selFrom+1)*w - 1), 40), Colors.White, false, 2);
         }
     }
 
@@ -334,9 +363,9 @@ namespace GuitarProGamer
     public partial class SearchDialog : ModalWindow
     {
         public LibraryView Lib;
-        public SearchDialog(Main a) : base(a, I18n.T("Search songs"), new Vector2(910, 0))
+        public SearchDialog(Main a) : base(a, I18n.T("Search songs"), new Vector2(1110, 0))
         {
-            Lib = new LibraryView(Main.Modes, true) { CustomMinimumSize = new Vector2(850, 495) };
+            Lib = new LibraryView(a, true) { CustomMinimumSize = new Vector2(1050, 572) };
             Lib.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
             Lib.ExtraPaths = () => app.Songs.Library.Select(e => e.Path);
             Lib.BackPressed += Close;

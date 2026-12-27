@@ -7,8 +7,8 @@ using System.Xml;
 
 namespace GuitarProGamer
 {
-    public class RsNote { public double Time, Sustain; public int String, Fret; public bool Mute; }
-    public class RsChordNote { public int String, Fret, LeftHand; public double Sustain; public bool Mute; }
+    public class RsNote { public double Time, Sustain, Bend; public int String, Fret; public bool Mute; }
+    public class RsChordNote { public int String, Fret, LeftHand; public double Sustain, Bend; public bool Mute; }
     public class RsChord { public double Time; public int Id; public string Strum = ""; public List<RsChordNote> Notes = new(); }
     public class RsLevel { public List<RsNote> Notes = new(); public List<RsChord> Chords = new(); }
     public class RsPhraseIter { public double Time; public int Phrase; public List<int> Hero = new(); }
@@ -108,7 +108,7 @@ namespace GuitarProGamer
                                 break;
                             case "note":
                                 if (parent == "notes" && curLevel != null)
-                                    curLevel.Notes.Add(new RsNote { Time = F(x, "time"), String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), Mute = F(x, "mute") > 0.5 });
+                                    curLevel.Notes.Add(new RsNote { Time = F(x, "time"), String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), Bend = F(x, "bend"), Mute = F(x, "mute") > 0.5 });
                                 break;
                             case "chord":
                                 if (parent == "chords" && curLevel != null)
@@ -118,7 +118,7 @@ namespace GuitarProGamer
                                 }
                                 break;
                             case "chordNote":
-                                curChord?.Notes.Add(new RsChordNote { String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), LeftHand = (int)F(x, "leftHand", -1), Mute = F(x, "mute") > 0.5 });
+                                curChord?.Notes.Add(new RsChordNote { String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), LeftHand = (int)F(x, "leftHand", -1), Bend = F(x, "bend"), Mute = F(x, "mute") > 0.5 });
                                 break;
                         }
                         if (!empty) stack.Push(nm);

@@ -306,7 +306,12 @@ namespace GuitarProGamer
                             string kind = NoteKind.Normal;
                             if (tie != null && Attr(tie, "destination") == "true") kind = NoteKind.Tie;
                             else if (props.ContainsKey("Muted")) kind = NoteKind.Dead;
-                            if (st >= 1 && st <= nstr) raw.Add(new RawNote(st, fr, kind));
+                            double bend = 0;
+                            if (props.ContainsKey("Bended"))
+                                foreach (var point in new[] { "BendOriginValue", "BendMiddleValue", "BendDestinationValue" })
+                                    if (props.TryGetValue(point, out var bp) && double.TryParse(Text(bp, "Float"), System.Globalization.CultureInfo.InvariantCulture, out var v))
+                                        bend = Math.Max(bend, Math.Min(v / 50.0, 6.0));
+                            if (st >= 1 && st <= nstr) raw.Add(new RawNote(st, fr, kind) { Bend = bend });
                         }
                         string sdir = "";
                         foreach (var pr in Iter(bt, "Property"))

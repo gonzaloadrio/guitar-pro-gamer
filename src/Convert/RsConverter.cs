@@ -30,6 +30,8 @@ namespace GuitarProGamer
         public List<string> Warnings = new();
         public string OutFile = "", Title = "", Artist = "";
 
+        (string vgmstream, string ffmpeg)? _audioTools;
+
         public static (string vgmstream, string ffmpeg) Tools() => (Which("vgmstream-cli", "vgmstream123"), Which("ffmpeg"));
 
         static string Which(params string[] cands)
@@ -38,7 +40,7 @@ namespace GuitarProGamer
             {
                 try
                 {
-                    var p = Process.Start(new ProcessStartInfo("sh", new[] { "-c", $"command -v {c}" }) { RedirectStandardOutput = true, UseShellExecute = false });
+                    using var p = Process.Start(new ProcessStartInfo("sh", new[] { "-c", $"command -v {c}" }) { RedirectStandardOutput = true, UseShellExecute = false });
                     string o = p.StandardOutput.ReadToEnd().Trim();
                     p.WaitForExit();
                     if (p.ExitCode == 0 && o != "") return o;
@@ -48,15 +50,24 @@ namespace GuitarProGamer
             return "";
         }
 
-        static int Run(string exe, params string[] args)
+        int Run(string exe, params string[] args)
         {
             try
             {
                 var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
                 foreach (var a in args) psi.ArgumentList.Add(a);
                 using var p = Process.Start(psi);
-                p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd();
-                p.WaitForExit();
+                // Drain both pipes concurrently. A full stderr pipe can otherwise stall the batch.
+                var stdout = p.StandardOutput.BaseStream.CopyToAsync(System.IO.Stream.Null);
+                var stderr = p.StandardError.BaseStream.CopyToAsync(System.IO.Stream.Null);
+                while (!p.WaitForExit(100))
+                {
+                    if (!IsCancelled()) continue;
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit();
+                    break;
+                }
+                System.Threading.Tasks.Task.WaitAll(stdout, stderr);
                 return p.ExitCode;
             }
             catch { return -1; }
@@ -71,16 +82,23 @@ namespace GuitarProGamer
             Warnings = new();
             Rep(0.0, I18n.T("Opening the file…"));
             var ps = new Psarc();
-            string err = ps.Open(psarcPath);
-            if (err != "") return err;
-            try { return ConvertInner(ps, psarcPath); }
+            try
+            {
+                string err = ps.Open(psarcPath);
+                return err == "" ? ConvertInner(ps, psarcPath) : err;
+            }
             finally { ps.Close(); }
         }
 
         string ConvertInner(Psarc ps, string psarcPath)
         {
+            // XML is the source the package author edited; SNG is what official packages ship.
             var arrFiles = Arrangements(ps);
+            bool sng = arrFiles.Count == 0;
+            if (sng) arrFiles = SngArrangements(ps);
             if (arrFiles.Count == 0) return I18n.T("This .psarc has no guitar or bass arrangements.");
+            if (sng && arrFiles.Select(a => SongStem(a.name)).Distinct().Count() > 1)
+                return I18n.T("This .psarc bundles several songs, which is not supported.");
             var parsed = new List<(string kind, RsData data)>();
             double totalBytes = arrFiles.Sum(a => (double)ps.SizeOf(a.name));
             double doneBytes = 0;
@@ -90,7 +108,10 @@ namespace GuitarProGamer
                 var raw = ps.Read(name);
                 if (raw.Length == 0) { Warnings.Add(I18n.F("Could not read %s", name.GetFile())); continue; }
                 double baseB = doneBytes, span = ps.SizeOf(name);
-                var (d, e) = RsArrangement.Parse(raw, fr => Rep(0.04 + 0.56 * (baseB + fr * span) / Math.Max(totalBytes, 1), I18n.F("Reading %s…", I18n.Data(KindName(kind)))));
+                void Progress(double fr) => Rep(0.04 + 0.56 * (baseB + fr * span) / Math.Max(totalBytes, 1), I18n.F("Reading %s…", I18n.Data(KindName(kind))));
+                Progress(0);
+                var (d, e) = sng ? RsSng.Parse(raw, name.Contains("/macos/")) : RsArrangement.Parse(raw, Progress);
+                if (d != null && sng) ApplyManifest(ps, name, d);
                 doneBytes += span;
                 if (d == null) { Warnings.Add($"{name.GetFile()}: {e}"); continue; }
                 parsed.Add((kind, d));
@@ -140,13 +161,56 @@ namespace GuitarProGamer
         }
 
         // ------------------------------------------------------------ arrangements
-        static List<(string name, string kind)> Arrangements(Psarc ps)
+        static bool Instrument(string stem) => !stem.EndsWith("_showlights") && !stem.EndsWith("_vocals") && !stem.EndsWith("_jvocals");
+
+        internal static bool HasSng(Psarc ps) => SngArrangements(ps).Count > 0;
+
+        internal static List<(string name, string kind)> SngArrangements(Psarc ps)
+        {
+            var found = Sorted(ps.Names.Where(n => n.StartsWith("songs/bin/") && n.EndsWith(".sng")));
+            // A package built for both platforms carries the same chart twice.
+            return found.DistinctBy(a => a.name.GetFile()).ToList();
+        }
+
+        /// <summary>"songs/bin/generic/song_lead.sng" → "song".</summary>
+        static string SongStem(string name)
+        {
+            string b = name.GetFile().GetBaseName();
+            int cut = b.LastIndexOf('_');
+            return cut > 0 ? b[..cut] : b;
+        }
+
+        static void ApplyManifest(Psarc ps, string sngName, RsData d)
+        {
+            string file = sngName.GetFile().GetBaseName() + ".json";
+            string json = ps.Names.FirstOrDefault(n => n.StartsWith("manifests/") && n.GetFile() == file);
+            if (json == null) return;
+            var entry = new CatalogEntry();
+            try
+            {
+                var bytes = ps.Read(json);
+                if (RocksmithCatalog.ReadMetadata(bytes, entry))
+                { d.Title = entry.Title; d.Artist = entry.Artist; d.Album = entry.Album; d.Year = entry.Year; }
+                using var doc = System.Text.Json.JsonDocument.Parse(bytes);
+                d.Bass = doc.RootElement.GetProperty("Entries").EnumerateObject().Any(e =>
+                    e.Value.TryGetProperty("Attributes", out var a) && a.TryGetProperty("ArrangementProperties", out var p)
+                    && p.TryGetProperty("pathBass", out var bass) && bass.ToString() == "1");
+            }
+            catch (Exception err) when (err is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException) { }
+        }
+
+        internal static List<(string name, string kind)> Arrangements(Psarc ps)
+        {
+            return Sorted(ps.Find("songs/arr/", ".xml"));
+        }
+
+        static List<(string name, string kind)> Sorted(IEnumerable<string> names)
         {
             var o = new List<(string, string)>();
-            foreach (var n in ps.Find("songs/arr/", ".xml"))
+            foreach (var n in names)
             {
                 string b = n.GetFile().GetBaseName().ToLowerInvariant();
-                if (b.EndsWith("_showlights") || b.EndsWith("_vocals") || b.EndsWith("_jvocals")) continue;
+                if (!Instrument(b)) continue;
                 string kind = "lead";
                 if (b.EndsWith("_bass")) kind = "bass";
                 else if (b.EndsWith("_rhythm")) kind = "rhythm";
@@ -300,7 +364,7 @@ namespace GuitarProGamer
                     if (!byTick.TryGetValue(tk, out var e)) { e = new Slot { Tick = tk }; byTick[tk] = e; }
                     int st = nstr - nt.String;
                     if (st < 1 || st > nstr) continue;
-                    e.Notes.Add(new RawNote(st, nt.Fret, nt.Mute ? NoteKind.Dead : NoteKind.Normal));
+                    e.Notes.Add(new RawNote(st, nt.Fret, nt.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = nt.Bend });
                     e.Dur = Math.Max(e.Dur, DurTicks(times, t, nt.Sustain, tk));
                 }
                 foreach (var ch in lv.Chords)
@@ -319,7 +383,7 @@ namespace GuitarProGamer
                             int st2 = nstr - cn.String;
                             if (st2 >= 1 && st2 <= nstr)
                             {
-                                e2.Notes.Add(new RawNote(st2, cn.Fret, cn.Mute ? NoteKind.Dead : NoteKind.Normal));
+                                e2.Notes.Add(new RawNote(st2, cn.Fret, cn.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = cn.Bend });
                                 e2.Dur = Math.Max(e2.Dur, DurTicks(times, t2, cn.Sustain, tk2));
                             }
                         }
@@ -363,7 +427,7 @@ namespace GuitarProGamer
                 if (sz > bestN && sz < 400000) { best = n; bestN = sz; }
             }
             if (best == "") return "";
-            var img = new Image();
+            using var img = new Image();
             if (img.LoadDdsFromBuffer(ps.Read(best)) != Error.Ok) return "";
             if (img.IsCompressed()) img.Decompress();
             img.SavePng(dir.PathJoin("portada.png"));
@@ -379,30 +443,42 @@ namespace GuitarProGamer
                 if (sz > wemN) { wem = n; wemN = sz; }
             }
             if (wem == "") { Warnings.Add(I18n.T("The file has no audio.")); return ""; }
-            var (vgm, ffmpeg) = Tools();
+            var (vgm, ffmpeg) = _audioTools ??= Tools();
             if (vgm == "") { Warnings.Add(I18n.T("No audio: “vgmstream-cli” is missing (install it with: yay -S vgmstream-cli-bin).")); return ""; }
             Rep(0.76, I18n.T("Extracting the audio…"));
-            string wemPath = dir.PathJoin("audio.wem");
-            try { System.IO.File.WriteAllBytes(wemPath, ps.Read(wem)); }
-            catch { Warnings.Add(I18n.T("Could not write the audio.")); return ""; }
-            string wav = dir.PathJoin("audio_tmp.wav");
-            Rep(0.80, I18n.T("Decoding the audio…"));
-            int code = Run(vgm, "-o", wav, wemPath);
-            try { System.IO.File.Delete(wemPath); } catch { }
-            if (code != 0 || !System.IO.File.Exists(wav)) { Warnings.Add(I18n.T("vgmstream could not decode the audio.")); return ""; }
-            if (IsCancelled()) { System.IO.File.Delete(wav); return ""; }
-            if (ffmpeg == "")
+            string tempBase = dir.PathJoin($"audio_{Guid.NewGuid():N}");
+            string wemPath = tempBase + ".wem", wav = tempBase + ".wav", ogg = tempBase + ".ogg";
+            try
             {
-                System.IO.File.Move(wav, dir.PathJoin("audio.wav"), true);
-                Warnings.Add(I18n.T("Without ffmpeg the audio stays as WAV (it takes a lot of space)."));
-                return "audio.wav";
+                using (var stream = System.IO.File.Create(wemPath))
+                    if (!ps.CopyTo(wem, stream, Cancelled)) { Warnings.Add(I18n.T("Could not write the audio.")); return ""; }
+                Rep(0.80, I18n.T("Decoding the audio…"));
+                int code = Run(vgm, "-o", wav, wemPath);
+                if (IsCancelled()) return "";
+                if (code != 0 || !System.IO.File.Exists(wav)) { Warnings.Add(I18n.T("vgmstream could not decode the audio.")); return ""; }
+                if (ffmpeg == "")
+                {
+                    System.IO.File.Move(wav, dir.PathJoin("audio.wav"), true);
+                    Warnings.Add(I18n.T("Without ffmpeg the audio stays as WAV (it takes a lot of space)."));
+                    return "audio.wav";
+                }
+                Rep(0.88, I18n.T("Compressing the audio…"));
+                int c2 = Run(ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", wav, "-c:a", "libvorbis", "-threads", "1", "-q:a", "5", ogg);
+                if (IsCancelled()) return "";
+                if (c2 != 0 || !System.IO.File.Exists(ogg)) { Warnings.Add(I18n.T("ffmpeg could not compress the audio.")); return ""; }
+                System.IO.File.Move(ogg, dir.PathJoin("audio.ogg"), true);
+                return "audio.ogg";
             }
-            Rep(0.88, I18n.T("Compressing the audio…"));
-            string ogg = dir.PathJoin("audio.ogg");
-            int c2 = Run(ffmpeg, "-y", "-loglevel", "error", "-i", wav, "-c:a", "libvorbis", "-q:a", "5", ogg);
-            try { System.IO.File.Delete(wav); } catch { }
-            if (c2 != 0 || !System.IO.File.Exists(ogg)) { Warnings.Add(I18n.T("ffmpeg could not compress the audio.")); return ""; }
-            return "audio.ogg";
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Warnings.Add(I18n.T("Could not write the audio."));
+                return "";
+            }
+            finally
+            {
+                foreach (string temp in new[] { wemPath, wav, ogg })
+                    try { System.IO.File.Delete(temp); } catch { }
+            }
         }
 
         public static string Slug(string s)

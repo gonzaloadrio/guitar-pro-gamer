@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using Godot;
 
 namespace GuitarProGamer
@@ -10,7 +11,11 @@ namespace GuitarProGamer
     {
         public string Title = "", Artist = "", Album = "", Year = "", Path = "", Source = "", Key = "", CoverPath = "", Cover = "", Fold = "";
         public double Bpm, Duration;
+        string _sortTitle, _sortArtist;
+        public string SortTitle => _sortTitle ??= SongCatalog.Fold(Title);
+        public string SortArtist => _sortArtist ??= SongCatalog.Fold(Artist);
         public bool Audio;
+        public bool Unconverted => Source == "psarc";
         public long Mtime;
         public List<string> Tracks = new();
         public BestInfo Best = new();
@@ -215,7 +220,8 @@ namespace GuitarProGamer
         // ---------------------------------------------------------------- playing data (background analysis)
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long mt, SongStats st)> _stats = new();
         static readonly object _ioLock = new();
-        static List<CatalogEntry> _last = new();
+        static readonly object _analysisLock = new();
+        static List<CatalogEntry> _last;
         static volatile bool _busy;
         /// <summary>Grows every time a song is analyzed, so the views know when to refresh.</summary>
         public static volatile int StatsVersion;
@@ -224,49 +230,77 @@ namespace GuitarProGamer
 
         public static SongStats StatsFor(string path, long mtime) => _stats.TryGetValue(path, out var v) && v.mt == mtime ? v.st : null;
 
-        static void StartAnalysis()
+        // A refresh can arrive while a previous batch is still being analyzed.
+        // Keep only the newest snapshot and use one worker for the cache.
+        internal static void StartAnalysis(List<CatalogEntry> entries)
         {
-            if (_busy) return;
-            var todo = _last.Where(e => e.Stats == null).Select(e => (e.Path, e.Mtime)).ToList();
-            if (todo.Count == 0) return;
-            _busy = true; StatsPending = todo.Count;
-            System.Threading.Tasks.Task.Run(() =>
+            lock (_analysisLock)
+            {
+                _last = entries;
+                if (_busy) return;
+                _busy = true;
+            }
+            Task.Run(() =>
             {
                 try
                 {
-                    int done = 0;
-                    foreach (var (path, mt) in todo)
+                    var todo = entries.Where(e => e.Stats == null).ToList();
+                    StatsPending = todo.Count;
+                    int done = 0, checkpoint = 60;
+                    foreach (var e in todo)
                     {
                         SongStats st = null;
-                        try { var (song, _) = SongLoader.Load(path); if (song != null) st = SongStats.Compute(song); } catch { }
-                        _stats[path] = (mt, st ?? new SongStats());      // an unreadable song is not retried on every scan
+                        try { var (song, _) = SongLoader.Load(e.Path); if (song != null) st = SongStats.Compute(song); } catch { }
+                        _stats[e.Path] = (e.Mtime, st ?? new SongStats());
                         StatsPending = todo.Count - (++done);
                         StatsVersion++;
-                        if (done % 60 == 0) WriteCache(_last);
+                        // Rewriting the entire library every 60 songs becomes quadratic.
+                        if (done == checkpoint && done < todo.Count) { WriteCache(entries); checkpoint *= 2; }
                     }
-                    WriteCache(_last);
+                    if (done > 0) WriteCache(entries);
                 }
-                finally { _busy = false; StatsPending = 0; StatsVersion++; }
+                finally
+                {
+                    lock (_analysisLock)
+                    {
+                        _busy = false; StatsPending = 0;
+                        if (entries != _last) StartAnalysis(_last);
+                    }
+                }
             });
         }
 
         static string NormName(string path) => path.GetFile().GetBaseName().Replace("_", " ").Replace("-", " ");
 
-        public static List<CatalogEntry> Scan(IEnumerable<string> extraPaths = null)
+        public static Task<List<CatalogEntry>> ScanAsync(IEnumerable<string> extraPaths = null)
+        {
+            // Snapshot mutable application state before touching the filesystem on a worker.
+            string bas = ConvDir();
+            var dirs = Cfg.GetStrList("song_dirs");
+            var hidden = Cfg.GetStrList("hidden_songs").ToHashSet();
+            var extra = extraPaths?.ToArray();
+            var best = ProgressBySong();
+            List<CatalogEntry> Read() => ScanFiles(bas, dirs, hidden, extra, best);
+            if (dirs.Count == 0 && !DirAccess.DirExistsAbsolute(bas) &&
+                (extra == null || extra.All(p => p.StartsWith("res://"))))
+                return Task.FromResult(Read());
+            return Task.Run(Read);
+        }
+
+        static List<CatalogEntry> ScanFiles(string bas, List<string> dirs, HashSet<string> seen,
+            string[] extraPaths, Dictionary<string, BestInfo> best)
         {
             var cache = ReadCache();
             var o = new List<CatalogEntry>();
-            var seen = new HashSet<string>();
             foreach (var f in DirAccess.GetFilesAt(ExamplesDir))
                 if (GpExt.Contains(f.GetExtension().ToLowerInvariant())) Add(o, seen, cache, ExamplesDir.PathJoin(f), "example");
-            string bas = ConvDir();
             if (DirAccess.DirExistsAbsolute(bas))
                 foreach (var d in DirAccess.GetDirectoriesAt(bas))
                 {
                     string rs = bas.PathJoin(d).PathJoin("cancion.rsong");
                     if (Godot.FileAccess.FileExists(rs)) Add(o, seen, cache, rs, "converted");
                 }
-            foreach (var dd in Cfg.GetStrList("song_dirs"))
+            foreach (var dd in dirs)
                 if (DirAccess.DirExistsAbsolute(dd))
                     foreach (var f in DirAccess.GetFilesAt(dd))
                     {
@@ -278,20 +312,17 @@ namespace GuitarProGamer
                 foreach (var p in extraPaths)
                     if (Godot.FileAccess.FileExists(p))
                         Add(o, seen, cache, p, p.GetExtension().ToLowerInvariant() == "rsong" ? "converted" : "gp");
-            WriteCache(o);
             foreach (var e in o)
             {
                 e.Fold = LibraryTracks.SearchText($"{e.Title} {e.Artist} {e.Album} {e.Year} {string.Join(" ", e.Tracks.Select(t => I18n.Data(t)))}");
-                e.Best = BestOf(e.Key);
+                if (best.TryGetValue(e.Key, out var progress)) e.Best = progress;
             }
-            _last = o;
-            StartAnalysis();
             return o;
         }
 
         static void Add(List<CatalogEntry> o, HashSet<string> seen, JsonObject cache, string path, string source)
         {
-            if (!seen.Add(path) || Cfg.GetStrList("hidden_songs").Contains(path)) return;
+            if (!seen.Add(path)) return;
             long mt = path.StartsWith("res://") ? 0 : (long)Godot.FileAccess.GetModifiedTime(path);
             JsonObject meta = null;
             if (cache[path] is JsonObject c && c["mtime"] != null && (long)Cfg.Num(c["mtime"]) == mt && c["meta"] is JsonObject cm)
@@ -332,7 +363,9 @@ namespace GuitarProGamer
         static JsonObject ReadCache()
         {
             if (!Godot.FileAccess.FileExists(Cache)) return new JsonObject();
-            try { return JsonNode.Parse(Godot.FileAccess.GetFileAsString(Cache)) as JsonObject ?? new JsonObject(); } catch { return new JsonObject(); }
+            string text;
+            lock (_ioLock) text = Godot.FileAccess.GetFileAsString(Cache);
+            try { return JsonNode.Parse(text) as JsonObject ?? new JsonObject(); } catch { return new JsonObject(); }
         }
 
         static void WriteCache(List<CatalogEntry> entries)
@@ -359,19 +392,21 @@ namespace GuitarProGamer
         }
 
         /// <summary>Maximum stars and best percentage of a song across all its tracks.</summary>
-        public static BestInfo BestOf(string key)
+        static Dictionary<string, BestInfo> ProgressBySong()
         {
-            var best = new BestInfo();
-            string prefix = key + "#";
+            var result = new Dictionary<string, BestInfo>();
             foreach (var kv in Cfg.Songs())
             {
-                if (!kv.Key.StartsWith(prefix) || kv.Value is not JsonObject e) continue;
+                int split = kv.Key.LastIndexOf('#');
+                if (split < 0 || kv.Value is not JsonObject e) continue;
+                string key = kv.Key[..split];
+                if (!result.TryGetValue(key, out var best)) result[key] = best = new BestInfo();
                 best.Stars = Math.Max(best.Stars, Cfg.EI(e, "stars"));
                 best.Acc = Math.Max(best.Acc, Cfg.EI(e, "best_acc"));
                 best.Score = Math.Max(best.Score, Cfg.EI(e, "best_score"));
                 best.Plays += Cfg.EI(e, "plays");
             }
-            return best;
+            return result;
         }
 
         /// <summary>To search ignoring case and accents.</summary>

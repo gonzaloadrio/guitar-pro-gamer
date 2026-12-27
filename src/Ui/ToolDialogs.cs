@@ -10,25 +10,46 @@ namespace GuitarProGamer
     public partial class AmpDialog : ModalWindow
     {
         OptionButton _preset; Label _presetLbl; LineEdit _name;
-        readonly Dictionary<string, HSlider> _sliders = new(); readonly Dictionary<string, Label> _labels = new();
+        readonly Dictionary<string, VSlider> _sliders = new(); readonly Dictionary<string, Label> _labels = new();
         readonly List<string> _presetNames = new();
 
-        public AmpDialog(Main a) : base(a, I18n.T("Amp and sounds"), new Vector2(620, 0))
+        public AmpDialog(Main a) : base(a, I18n.T("Amp and sounds"), new Vector2(946, 0))
         {
-            _presetLbl = UiSkin.Lbl("", 13, UiSkin.Dim);
-            _preset = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(260, 38) };
+            _presetLbl = UiSkin.Lbl("", 14, Stage.Muted);
+            _presetLbl.ClipText = true;
+            _presetLbl.CustomMinimumSize = new Vector2(280, 0);
+            _preset = new OptionButton { FitToLongestItem = false, ClipText = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(260, 38) };
             _preset.ItemSelected += i =>
             {
                 string nm = _presetNames[(int)i];
                 app.Eng.SetPreset(nm); Cfg.Set("preset", nm); SyncKnobs();
             };
             FillPresets();
-            Body.AddChild(Labeled("Preset", _preset, 100));
-            Body.AddChild(_presetLbl);
+            Body.AddChild(UiSkin.Row(Stage.Heading(I18n.T("Preset"), 20, Stage.Mint), _preset, _presetLbl));
+            var mixer = UiSkin.Row();
+            mixer.AddThemeConstantOverride("separation", 4);
+            Body.AddChild(mixer);
             foreach (var (key, label, _) in AudioEngine.Params)
             {
-                var s = UiSkin.Slider(0, 10, app.Eng.P_[key], 0.1, 280);
-                var vl = UiSkin.Lbl($"{app.Eng.P_[key]:F1}", 14, UiSkin.Text); vl.CustomMinimumSize = new Vector2(40, 0);
+                bool outer = key is "input" or "master";
+                var ink = outer ? Stage.Flame : Stage.Mint;
+                var s = new VSlider { MinValue = 0, MaxValue = 10, Step = .1, Value = app.Eng.P_[key],
+                    CustomMinimumSize = new Vector2(60, 218), SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+                    TooltipText = I18n.T(label) };
+                s.AddThemeStyleboxOverride("grabber_area", UiSkin.Box(ink, null, 2, 0, Vector4.Zero));
+                s.AddThemeStyleboxOverride("grabber_area_highlight", UiSkin.Box(ink.Lightened(.15f), null, 2, 0, Vector4.Zero));
+                s.Draw += () =>
+                {
+                    for (int i = 0; i <= 10; i++)
+                    {
+                        float y = 12 + i * (s.Size.Y - 24) / 10;
+                        float length = i % 5 == 0 ? 9 : 5;
+                        s.DrawLine(new(0, y), new(length, y), Stage.Rule, 2);
+                        s.DrawLine(new(s.Size.X-length, y), new(s.Size.X, y), Stage.Rule, 2);
+                    }
+                };
+                var vl = Stage.Heading($"{app.Eng.P_[key]:F1}", 26, ink);
+                vl.HorizontalAlignment = HorizontalAlignment.Center;
                 string k = key;
                 s.ValueChanged += v =>
                 {
@@ -36,10 +57,18 @@ namespace GuitarProGamer
                     Cfg.SetNode("params", ParamsNode()); UpdatePresetLabel();
                 };
                 _sliders[key] = s; _labels[key] = vl;
-                Body.AddChild(Labeled(label, UiSkin.Row(s, vl), 100));
+                var caption = Stage.Heading(I18n.T(label), 16);
+                caption.HorizontalAlignment = HorizontalAlignment.Center;
+                var strip = Stage.Group(UiSkin.Col(10, caption, s, vl), new Vector4(6, 14, 6, 12));
+                strip.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                mixer.AddChild(strip);
             }
             _name = new LineEdit { PlaceholderText = I18n.T("Name for your preset"), SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            Body.AddChild(UiSkin.Row(_name, UiSkin.Btn(I18n.T("Save"), SavePreset, "save"), UiSkin.Btn(I18n.T("Delete"), DeletePreset, "trash")));
+            var save = UiSkin.Btn(I18n.T("Save"), SavePreset, "save");
+            Stage.ActionStyle(save, 20);
+            var delete = UiSkin.Btn(I18n.T("Delete"), DeletePreset, "trash");
+            delete.AddThemeColorOverride("icon_normal_color", UiSkin.Red);
+            Body.AddChild(UiSkin.Row(_name, save, UiSkin.Spacer(false, 20), delete));
             UpdatePresetLabel();
         }
 
@@ -74,7 +103,7 @@ namespace GuitarProGamer
         {
             if (_preset.Selected < 0) return;
             bool mod = CurrentPresetParams().Any(kv => Math.Abs(kv.Value - app.Eng.P_[kv.Key]) > 0.01);
-            _presetLbl.Text = I18n.F("Active preset: %s%s", _preset.GetItemText(_preset.Selected), mod ? I18n.T(" (modified)") : "");
+            _presetLbl.Text = _presetLbl.TooltipText = I18n.F("Active preset: %s%s", _preset.GetItemText(_preset.Selected), mod ? I18n.T(" (modified)") : "");
         }
 
         void SyncKnobs()
@@ -133,15 +162,16 @@ namespace GuitarProGamer
             _tuning = new OptionButton { CustomMinimumSize = new Vector2(300, 36) };
             _tuning.ItemSelected += _ => ResetTuner();
             FillTunings();
-            _count = UiSkin.Lbl("", 16, UiSkin.Cyan);
-            Body.AddChild(UiSkin.Row(UiSkin.Lbl(I18n.T("Tuning"), 15, UiSkin.Dim), _tuning, UiSkin.Spacer(), _count));
+            _count = Stage.Heading("", 22, Stage.Mint);
+            Body.AddChild(UiSkin.Row(UiSkin.Lbl(I18n.T("Tuning"), 15, Stage.Muted), _tuning, UiSkin.Spacer(), _count));
             var row = UiSkin.Row();
             for (int i = 0; i < 6; i++)
             {
                 int k = i;
                 var b = new Button { ToggleMode = true, CustomMinimumSize = new Vector2(0, 50), SizeFlagsHorizontal = SizeFlags.ExpandFill };
                 b.Pressed += () => { _guide.Select(k); RestartReading(); };
-                b.AddThemeFontSizeOverride("font_size", 17);
+                b.AddThemeFontOverride("font", Stage.Display);
+                b.AddThemeFontSizeOverride("font_size", 22);
                 _btns.Add(b); row.AddChild(b);
             }
             Body.AddChild(row);
@@ -149,6 +179,7 @@ namespace GuitarProGamer
             var mute = new CheckBox { Text = I18n.T("Mute amp"), ButtonPressed = Cfg.GetB("tuner_mute", true) };
             mute.Toggled += v => { Cfg.Set("tuner_mute", v); app.Eng.Muted = Visible && v; };
             _finish = UiSkin.Btn(I18n.T("Done"), Close);
+            Stage.ActionStyle(_finish, 19);
             Body.AddChild(UiSkin.Row(mute, UiSkin.Spacer(), UiSkin.Btn(I18n.T("Audio input"), () => app.Dialogs.Settings.Open(), "gear"),
                 UiSkin.Btn(I18n.T("Start over"), ResetTuner), _finish));
             VisibilityChanged += () => app.Eng.Muted = Visible && mute.ButtonPressed;
@@ -208,9 +239,9 @@ namespace GuitarProGamer
                 b.SetPressedNoSignal(selected);
                 b.Text = (_guide.Done[i] ? "✓ " : "") + $"{6-i}  ·  {Chords.NoteName(_notes[i])}";
                 b.TooltipText = I18n.T(StringPosition[i]);
-                b.AddThemeColorOverride("font_color", _guide.Done[i] ? UiSkin.Green : UiSkin.Text);
-                b.AddThemeStyleboxOverride("pressed", UiSkin.Box(UiSkin.Accent, UiSkin.Cyan, 10));
-                b.AddThemeColorOverride("font_pressed_color", UiSkin.Bg2);
+                b.AddThemeColorOverride("font_color", _guide.Done[i] ? UiSkin.Green : Stage.Paper);
+                b.AddThemeStyleboxOverride("pressed", UiSkin.Box(Stage.Mint, null, 3));
+                b.AddThemeColorOverride("font_pressed_color", Stage.Well);
             }
             _view.SetScene(_guide.Done, _guide.Step);
             Present();
@@ -232,19 +263,19 @@ namespace GuitarProGamer
             else if (confirmed > 0)
                 Say(I18n.F("String %d is in tune", confirmed), I18n.F("Stop it with your hand. Next, play string %d.", n), UiSkin.Green);
             else if (!app.Eng.Running)
-                Say(I18n.T("Audio is off"), I18n.T("Open Audio input and restart audio. Check your cable or microphone."), UiSkin.Gold);
+                Say(I18n.T("Audio is off"), I18n.T("Open Audio input and restart audio. Check your cable or microphone."), Stage.Gold);
             else if (_guide.Cents is not double c)
                 Say(I18n.T("Pluck this string"), quiet
                     ? I18n.T("No clear note yet. Play just this string without pressing a fret. If nothing moves, check Audio input.")
-                    : I18n.T("Play it once without pressing any fret. Let it ring and keep the other strings quiet."), UiSkin.Accent);
+                    : I18n.T("Play it once without pressing any fret. Let it ring and keep the other strings quiet."), Stage.Mint);
             else if (Math.Abs(c) > TuningGuide.AdjustmentLimit)
                 Say(_guide.Other >= 0 ? I18n.F("Sounds like string %d", 6 - _guide.Other) : I18n.T("Check the string"),
-                    I18n.F("Do not turn the peg yet. Mute all strings, then play only string %d without pressing a fret.", n), UiSkin.Gold);
+                    I18n.F("Do not turn the peg yet. Mute all strings, then play only string %d without pressing a fret.", n), Stage.Gold);
             else if (Math.Abs(c) <= TuningGuide.Tolerance)
                 Say(I18n.T("Let it ring"), I18n.T("Keep the peg still until the bar fills."), UiSkin.Green, c);
             else
                 Say(c < 0 ? I18n.T("Tighten a little") : I18n.T("Loosen a little"),
-                    I18n.T("Follow the string to its peg. Turn it a tiny bit and play again. If the marker moves away from the center, turn the other way."), UiSkin.Gold, c);
+                    I18n.T("Follow the string to its peg. Turn it a tiny bit and play again. If the marker moves away from the center, turn the other way."), Stage.Gold, c);
         }
 
         public override void Tick(double now, int frame)
@@ -305,7 +336,7 @@ namespace GuitarProGamer
         }
         Run _trn = new();
 
-        public TrainerDialog(Main a) : base(a, I18n.T("Chord trainer"), new Vector2(640, 0))
+        public TrainerDialog(Main a) : base(a, I18n.T("Chord trainer"), new Vector2(820, 0))
         {
             var names = Chords.Shapes.Keys.ToList();
             var tc = Cfg.GetNode("trainer") as JsonArray;
@@ -313,18 +344,20 @@ namespace GuitarProGamer
             int bpmV = tc != null ? (int)Cfg.Num(tc[2]) : 60, bpcV = tc != null ? (int)Cfg.Num(tc[3]) : 4;
             _a = ChordBox(names); _b = ChordBox(names);
             _a.Select(Math.Max(names.IndexOf(na), 0)); _b.Select(Math.Max(names.IndexOf(nb), 0));
-            Body.AddChild(Labeled("Chord A", _a, 100)); Body.AddChild(Labeled("Chord B", _b, 100));
+            Body.AddChild(UiSkin.Row(Stage.Heading(I18n.T("Chord A"), 19, Stage.Mint), _a,
+                Stage.Heading(I18n.T("Chord B"), 19, Stage.Mint), _b));
             _bpm = UiSkin.Slider(30, 140, bpmV, 5, 240);
-            var bl = UiSkin.Lbl(I18n.F("%d bpm", bpmV), 14, UiSkin.Text);
+            var bl = UiSkin.Lbl(I18n.F("%d bpm", bpmV), 14, Stage.Paper);
             _bpm.ValueChanged += v => { bl.Text = I18n.F("%d bpm", v); Changed(); };
-            Body.AddChild(Labeled("Speed", UiSkin.Row(_bpm, bl), 100));
             _beats = Option(new[] { "2 beats", "3 beats", "4 beats", "6 beats" }, bpcV <= 4 ? Math.Clamp(bpcV - 2, 0, 3) : 3, _ => Changed());
-            Body.AddChild(Labeled("Each chord lasts", _beats, 100));
+            Body.AddChild(UiSkin.Row(UiSkin.Lbl(I18n.T("Speed"), 14, Stage.Muted), _bpm, bl,
+                UiSkin.Spacer(), UiSkin.Lbl(I18n.T("Each chord lasts"), 14, Stage.Muted), _beats));
             _view = new TrainerView(); Body.AddChild(_view);
             _btn = UiSkin.Btn(I18n.T("▶ Start"), Toggle);
-            _btn.CustomMinimumSize = new Vector2(0, 44);
+            Stage.ActionStyle(_btn, 23);
+            _btn.CustomMinimumSize = new Vector2(0, 50);
             Body.AddChild(_btn);
-            _stats = UiSkin.Lbl("", 13, UiSkin.Dim); Body.AddChild(_stats);
+            _stats = UiSkin.Lbl("", 13, Stage.Muted); Body.AddChild(_stats);
             VisibilityChanged += () => { if (!Visible) Stop(); };
         }
 
@@ -340,7 +373,7 @@ namespace GuitarProGamer
 
         TrainerState State(int nowIdx = -1, int beat = -1, string msg = "", Color? c = null)
         {
-            var st = new TrainerState { Bpc = BeatOpts[_beats.Selected], Beat = beat, Msg = msg, Color = c ?? UiSkin.Text };
+            var st = new TrainerState { Bpc = BeatOpts[_beats.Selected], Beat = beat, Msg = msg, Color = c ?? Stage.Paper };
             var nms = Names();
             for (int k = 0; k < 2; k++) st.Items.Add((nms[k], Chords.ChordLongName(nms[k]), I18n.F("Chord %s", "AB"[k].ToString()), k == nowIdx));
             return st;
@@ -362,19 +395,19 @@ namespace GuitarProGamer
             int bpc = BeatOpts[_beats.Selected];
             _trn = new Run { Running = true, T0 = SongPlayer.NowS(), Bpm = (int)_bpm.Value, Bpc = bpc };
             app.Player.FreeStart(_trn.Bpm, bpc);
-            _btn.Text = I18n.T("⏹ Stop");
+            _btn.Text = I18n.T("⏹ Stop").ToUpperInvariant();
         }
 
         void Stop()
         {
             if (_trn.Running) { app.Player.FreeStop(); _trn.Running = false; }
-            if (_btn != null) _btn.Text = I18n.T("▶ Start");
+            if (_btn != null) _btn.Text = I18n.T("▶ Start").ToUpperInvariant();
         }
 
         public override void Tick(double now0, int frame)
         {
             if (!Visible) return;
-            if (!_trn.Running) { _view.SetState(State(-1, -1, I18n.T("Stopped"), UiSkin.Dim)); return; }
+            if (!_trn.Running) { _view.SetState(State(-1, -1, I18n.T("Stopped"), Stage.Muted)); return; }
             var t = _trn;
             double now = SongPlayer.NowS();
             double beatS = 60.0 / t.Bpm, winLen = t.Bpc * beatS, el = now - t.T0;
@@ -418,12 +451,12 @@ namespace GuitarProGamer
             if (win == 0) { msg = I18n.T("Get ready: the next bar starts"); color = new Color("#ffd34d"); }
             else if (t.Ok) { msg = I18n.T("✔ Clean!"); color = UiSkin.Green; }
             else if (t.Extra.Count > 0) { msg = I18n.F("String %s is ringing too: mute it", string.Join(", ", t.Extra)); color = new Color("#e0b030"); }
-            else { msg = I18n.F("Switch to %s and strum", Names()[curI]); color = UiSkin.Text; }
+            else { msg = I18n.F("Switch to %s and strum", Names()[curI]); color = Stage.Paper; }
             _view.SetState(State(curI, beatIn, msg, color));
             double mins = Math.Max(el - winLen, 1e-6) / 60.0;
             _stats.Text = I18n.F("Clean: %d · missed: %d · streak: %d (best %d) · %.0f clean changes per minute", t.Clean, t.Fail, t.Streak, t.Best, t.Clean / mins);
         }
 
-        public override void OnOpen() { _view.SetState(State(-1, -1, I18n.T("Stopped"), UiSkin.Dim)); }
+        public override void OnOpen() { _view.SetState(State(-1, -1, I18n.T("Stopped"), Stage.Muted)); }
     }
 }

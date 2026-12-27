@@ -351,7 +351,7 @@ namespace GuitarProGamer
             }
             int dur = DurationTime(value, dotted, enters, times);
             int stringFlags = r.U8();
-            var notes = new List<(int s, int fret, string kind, int ntype)>();
+            var notes = new List<(int s, int fret, string kind, int ntype, double bend)>();
             for (int sn = 1; sn <= td.Strings.Count; sn++)
             {
                 if ((stringFlags & (1 << (7 - sn))) != 0)
@@ -369,7 +369,7 @@ namespace GuitarProGamer
             RawBeat beat = null;
             if (status == 1 && notes.Count > 0)
             {
-                var real = notes.Where(n => n.ntype != 0).Select(n => new RawNote(n.s, n.fret, n.kind)).ToList();
+                var real = notes.Where(n => n.ntype != 0).Select(n => new RawNote(n.s, n.fret, n.kind) { Bend = n.bend }).ToList();
                 if (real.Count > 0)
                 {
                     if (chordName != "") text = chordName;
@@ -448,11 +448,13 @@ namespace GuitarProGamer
             return dir;
         }
 
-        void ReadBend()
+        /// <summary>Highest point of the bend in semitones (the file counts 50 per semitone).</summary>
+        double ReadBend()
         {
             r.I8(); r.I32();
-            int pc = r.I32();
-            for (int i = 0; i < Math.Clamp(pc, 0, 200); i++) { r.I32(); r.I32(); r.Bool(); }
+            int pc = r.I32(), top = 0;
+            for (int i = 0; i < Math.Clamp(pc, 0, 200); i++) { r.I32(); top = Math.Max(top, r.I32()); r.Bool(); }
+            return Math.Min(top / 50.0, 6.0);
         }
 
         int ReadMixTableChange()
@@ -487,7 +489,7 @@ namespace GuitarProGamer
             return Math.Max(tempo, 0);
         }
 
-        (int s, int fret, string kind, int ntype)? ReadNote(int ti, int vi, int stringNo)
+        (int s, int fret, string kind, int ntype, double bend)? ReadNote(int ti, int vi, int stringNo)
         {
             int flags = r.U8();
             int ntype = 1;
@@ -510,22 +512,23 @@ namespace GuitarProGamer
                 if ((flags & 1) != 0) r.Skip(8);
                 r.U8();
             }
-            if ((flags & 8) != 0) ReadNoteEffects();
+            double bend = (flags & 8) != 0 ? ReadNoteEffects() : 0;
             string kind = ntype == 2 ? NoteKind.Tie : ntype == 3 ? NoteKind.Dead : NoteKind.Normal;
-            return (stringNo, fret, kind, ntype);
+            return (stringNo, fret, kind, ntype, bend);
         }
 
-        void ReadNoteEffects()
+        double ReadNoteEffects()
         {
+            double bend = 0;
             if (major == 3)
             {
                 int f = r.U8();
-                if ((f & 1) != 0) ReadBend();
+                if ((f & 1) != 0) bend = ReadBend();
                 if ((f & 16) != 0) { r.I8(); r.U8(); r.U8(); r.I8(); }
-                return;
+                return bend;
             }
             int f1 = r.I8(), f2 = r.I8();
-            if ((f1 & 1) != 0) ReadBend();
+            if ((f1 & 1) != 0) bend = ReadBend();
             if ((f1 & 16) != 0)
             {
                 if (major == 5) r.Skip(5);
@@ -543,6 +546,7 @@ namespace GuitarProGamer
                 }
             }
             if ((f2 & 32) != 0) { r.I8(); r.I8(); }
+            return bend;
         }
     }
 }

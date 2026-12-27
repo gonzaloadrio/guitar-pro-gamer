@@ -8,6 +8,7 @@ namespace GuitarProGamer
     {
         public int String, Fret;
         public string Kind = NoteKind.Normal;
+        public double Bend;
         public RawNote(int s, int f, string k = NoteKind.Normal) { String = s; Fret = f; Kind = k; }
     }
 
@@ -205,24 +206,24 @@ namespace GuitarProGamer
             foreach (var b in beats)
             {
                 var notes = new List<SNote>();
-                var extras = new List<(int st, int fret, string kind, int add)>();
+                var extras = new List<(int st, int fret, string kind, int add, double bend)>();
                 foreach (var r in b.Notes)
                 {
                     int st = r.String, fret = r.Fret;
                     if (mode == "bass")
                     {
-                        if (st <= 4) notes.Add(new SNote(st + 2, fret, orig[st - 1] + fret + 12, r.Kind));
-                        else extras.Add((st, fret, r.Kind, 24));
+                        if (st <= 4) notes.Add(new SNote(st + 2, fret, orig[st - 1] + fret + 12, r.Kind) { Bend = r.Bend });
+                        else extras.Add((st, fret, r.Kind, 24, r.Bend));
                     }
-                    else if (mode == "seven" && st > 6) extras.Add((st, fret, r.Kind, 12));
+                    else if (mode == "seven" && st > 6) extras.Add((st, fret, r.Kind, 12, r.Bend));
                     else if (mode == "seven" || mode == "trim" || st <= tuning.Count)
-                        notes.Add(new SNote(st, fret, orig[st - 1] + fret, r.Kind));
+                        notes.Add(new SNote(st, fret, orig[st - 1] + fret, r.Kind) { Bend = r.Bend });
                 }
                 foreach (var x in extras)
                 {
                     var taken = notes.Select(nn => nn.String).ToList();
                     var fit = FitToGuitar(orig[x.st - 1] + x.fret + x.add, tuning, taken);
-                    if (fit != null) notes.Add(new SNote(fit.Value.st, fit.Value.fr, fit.Value.midi, x.kind));
+                    if (fit != null) notes.Add(new SNote(fit.Value.st, fit.Value.fr, fit.Value.midi, x.kind) { Bend = x.bend });
                 }
                 if (notes.Count == 0) continue;
                 var ev = new SEvent { Tick = b.Tick, Dur = b.Dur, Notes = notes, Text = b.Text ?? "", Measure = b.Measure, Chord = b.Chord ?? "", Stroke = b.Stroke ?? "" };

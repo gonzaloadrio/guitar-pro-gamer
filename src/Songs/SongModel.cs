@@ -21,12 +21,13 @@ namespace GuitarProGamer
         public int String = 1, Fret, Midi;
         public string Kind = NoteKind.Normal;
         public int Finger;           // 0 = no finger (open); 1 index … 4 pinky
+        public double Bend;          // semitones the string is pushed above the fretted pitch; 0 = no bend
 
         public SNote() { }
         public SNote(int s, int fret, int midi, string kind = NoteKind.Normal, int finger = 0)
         { String = s; Fret = fret; Midi = midi; Kind = kind; Finger = finger; }
         public bool Playable => Kind == NoteKind.Normal;
-        public SNote Copy() => new(String, Fret, Midi, Kind, Finger);
+        public SNote Copy() => new(String, Fret, Midi, Kind, Finger) { Bend = Bend };
     }
 
     public class SEvent

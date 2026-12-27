@@ -17,16 +17,21 @@ namespace GuitarProGamer
 
         public AudioControl(Main a) { app = a; }
 
+        internal static AudioStream LoadStream(string path) => path.GetExtension().ToLowerInvariant() switch
+        {
+            "ogg" => AudioStreamOggVorbis.LoadFromFile(path),
+            "wav" => AudioStreamWav.LoadFromFile(path),
+            "mp3" => AudioStreamMP3.LoadFromFile(path),
+            _ => null
+        };
+
         AudioStream BackingStream()
         {
             var s = app.Song;
             if (s == null || s.AudioPath == "") return null;
             if (!_streams.TryGetValue(s.AudioPath, out var st))
             {
-                if (s.AudioPath.EndsWith(".ogg")) st = AudioStreamOggVorbis.LoadFromFile(s.AudioPath);
-                else if (s.AudioPath.EndsWith(".wav")) st = AudioStreamWav.LoadFromFile(s.AudioPath);
-                else if (s.AudioPath.EndsWith(".mp3")) st = AudioStreamMP3.LoadFromFile(s.AudioPath);
-                _streams[s.AudioPath] = st;
+                _streams[s.AudioPath] = st = LoadStream(s.AudioPath);
             }
             return st;
         }

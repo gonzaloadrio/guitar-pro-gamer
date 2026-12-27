@@ -26,7 +26,7 @@ namespace GuitarProGamer
         {
             Cfg.LoadAll();
             I18n.Setup();
-            Theme = UiSkin.MakeTheme();
+            Theme = UiSkin.MakeTheme(menus: true);
             Judge = new GameJudge(this); Songs = new OpenSongs(this); Audio = new AudioControl(this); Dialogs = new Dialogs(this);
             Game = new GameScreen(this);
             Eng = new AudioEngine(); AddChild(Eng);
@@ -47,10 +47,11 @@ namespace GuitarProGamer
             AddChild(Highway);
             // ---- 2D interface
             UiLayer = new CanvasLayer { Layer = 10 }; AddChild(UiLayer);
-            UiRoot = new Control { Theme = Theme, MouseFilter = Control.MouseFilterEnum.Ignore }; UiRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            // Separate roots prevent Godot from inheriting menu icons in the performance HUD.
+            UiRoot = new Control { Theme = UiSkin.MakeTheme(), MouseFilter = Control.MouseFilterEnum.Ignore }; UiRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             UiLayer.AddChild(UiRoot);
-            Menu = new MenuView(this); Menu.Action += MenuAction; UiRoot.AddChild(Menu);
-            Lib = new LibraryView(Modes) { Visible = false };
+            Menu = new MenuView(this) { Theme = Theme }; Menu.Action += MenuAction; UiRoot.AddChild(Menu);
+            Lib = new LibraryView(this) { Theme = Theme, Visible = false };
             Lib.ExtraPaths = () => Songs.Library.Select(e => e.Path);
             Lib.BackPressed += () => ShowScreen("menu");
             Lib.OpenConverter += () => Dialogs.Conv.Open();
@@ -61,7 +62,7 @@ namespace GuitarProGamer
             UiRoot.AddChild(Lib);
             Game.Visible = false; UiRoot.AddChild(Game);
             Game.BuildUi();
-            Result = new ResultView();
+            Result = new ResultView { Theme = Theme };
             Result.Retry += () => { Result.Hide(); Player.Stop(); Judge.ResetRun(); if (!Eng.Running) Audio.StartAudio(); Player.Play(true); };
             Result.Review += (a, b) =>
             {
@@ -73,7 +74,7 @@ namespace GuitarProGamer
             Result.ChooseSong += () => ShowScreen("lib");
             Result.GoMenu += () => ShowScreen("menu");
             UiRoot.AddChild(Result);
-            Editor = new EditorScreen(this); UiRoot.AddChild(Editor);
+            Editor = new EditorScreen(this) { Theme = Theme }; UiRoot.AddChild(Editor);
             Lib.EditSong += p => { if (Songs.LoadSongFile(p) == "") Editor.OpenCurrent("lib"); };
             Lib.NewSong += () => { Songs.AddNew(SongEdit.NewSong(I18n.T("New song"))); Editor.OpenCurrent("lib"); };
             Dialogs.Build(UiRoot);
@@ -192,6 +193,8 @@ namespace GuitarProGamer
             if (k.Keycode == Key.Escape)
             {
                 if (Result.Visible) Result.Hide();
+                else if (Dialogs.Search.Lib.Preview != null) Dialogs.Search.Lib.StopPreview();
+                else if (Lib.Preview != null) Lib.StopPreview();
                 else if (Dialogs.CloseTop()) { }
                 else if (Screen == "game") Dialogs.OpenPause();
                 else if (Screen == "lib") ShowScreen("menu");
