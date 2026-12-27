@@ -25,6 +25,7 @@ namespace GuitarProGamer
         public string Title = "", Artist = "", Track = "";
         public int PrevAcc; public List<(int number, int pct)> Meas = new();
         public long XpBefore, XpAfter; public int Lvl, LvlLo, LvlHi;
+        public bool Learning, Practice; public int FirstTry, Completed, Total;
         public bool Full;      // full pass (result screen) vs. looped block (only an on-screen summary)
     }
 
@@ -41,6 +42,11 @@ namespace GuitarProGamer
         };
         public static readonly string[] Order = { "miss", "wrong", "ok", "good", "perfect" };
 
+        public readonly HashSet<int> Retried = new();
+        public int Completed => Counts["perfect"] + Counts["good"] + Counts["ok"];
+        public int FirstTry { get; private set; }
+        public static bool Ranked(int mode, bool loop, bool partial, int difficulty, double speed) =>
+            mode == 2 && !loop && !partial && difficulty == 0 && speed >= 1.0;
         public Dictionary<int, NoteResult> Results = new();
         public int Score, Combo, MaxCombo;
         public Dictionary<string, int> Counts = new();
@@ -78,7 +84,7 @@ namespace GuitarProGamer
 
         public void NewPass()
         {
-            Results = new(); Score = 0; Combo = 0; MaxCombo = 0;
+            FirstTry = 0; Retried.Clear(); Results = new(); Score = 0; Combo = 0; MaxCombo = 0;
             Counts = new() { ["perfect"] = 0, ["good"] = 0, ["ok"] = 0, ["wrong"] = 0, ["miss"] = 0 };
             Popups = new(); Fx = new();
         }
@@ -91,6 +97,7 @@ namespace GuitarProGamer
             var g = Grades[grade];
             if (g.Points > 0)
             {
+                if (!Retried.Contains(idx)) FirstTry++;
                 Score += g.Points * Multiplier(Combo);
                 Combo++;
                 MaxCombo = Math.Max(MaxCombo, Combo);

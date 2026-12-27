@@ -10,6 +10,111 @@ namespace GuitarProGamer
         int fails;
         void Check(bool ok, string msg) { GD.Print((ok ? "  ok   " : "  FAIL ") + msg); if (!ok) fails++; }
 
+        void LibraryChecks()
+        {
+            GD.Print("== library arrangements");
+            var names = new System.Collections.Generic.List<string> { "Lead · full", "Lead · medium", "Lead · easy", "Bass" };
+            var stats = new SongStats();
+            stats.Tracks.Add(new TrackStat { Notes = 100, Npm = 300, Difficulty = 4, MaxFret = 17 });
+            stats.Tracks.Add(new TrackStat { Notes = 70, Npm = 145, Difficulty = 2, MaxFret = 10 });
+            stats.Tracks.Add(new TrackStat { Notes = 60, Npm = 100, Difficulty = 1, MaxFret = 5 });
+            stats.Tracks.Add(new TrackStat { Notes = 10, Npm = 20, Difficulty = 1, Adapted = true });
+            for (int skill = 0; skill < 3; skill++)
+            {
+                int expected = 2 - skill;
+                Check(LibraryTracks.Choose(names, stats, skill, _ => true) == expected, $"level {skill} selects its arrangement");
+                Check(LibraryTracks.Choose(names, null, skill, _ => true) == expected, $"level {skill} before analysis");
+            }
+            Check(LibraryTracks.Choose(names, stats, 2, LibraryTracks.Starter) == 2, "starter takes priority over skill");
+            Check(LibraryTracks.Choose(names, stats, 0, t => t.Npm < 120 && t.MaxFret > 10) == -1, "same track must match all filters");
+            stats.Tracks[2].ChordPct = 1;
+            Check(LibraryTracks.Choose(names, stats, 0, LibraryTracks.Starter) == -1, "no chords or adapted bass in starter");
+            Check(LibraryTracks.SearchText("AC/DC") == LibraryTracks.SearchText("acdc"), "artist punctuation");
+        }
+
+        void TuningChecks()
+        {
+            GD.Print("== guided tuner");
+            var guide = new TuningGuide(Chords.KnownTunings[0].midis);
+            double time = 0, low = guide.Target;
+            void Feed(double hz, int n)
+            {
+                for (int j = 0; j < n; j++) guide.Read(hz, time += 0.08);
+            }
+            Feed(low, 6);
+            Feed(0, 20);
+            Check(guide.Count == 0 && guide.Progress == 0 && guide.Cents == null, "silence cannot confirm a pluck");
+            Feed(low, 6);
+            time += 1;
+            Feed(low, 6);
+            Check(guide.Count == 0, "a gap breaks the hold");
+            Feed(low * 2, 15);
+            Check(guide.Count == 0 && guide.Cents > 1100, "wrong octave is rejected");
+            Feed(110, 15);
+            Check(guide.Count == 0 && guide.Other == 1, "recognize the fifth string");
+            Feed(low * 0.99, 15);
+            Check(guide.Count == 0 && guide.Cents < -7, "low note needs tightening");
+            Feed(low * 1.01, 15);
+            Check(guide.Count == 0 && guide.Cents > 7, "high note needs loosening");
+            guide.Select(0);
+            for (int i = 0; i < 6; i++)
+            {
+                double hz = guide.Target;
+                var x = new float[4096];
+                for (int k = 0; k < x.Length; k++)
+                {
+                    double phase = Math.Tau * hz * k / 48000;
+                    x[k] = (float)(0.5 * Math.Sin(phase) + 0.2 * Math.Sin(2 * phase));
+                }
+                Feed(Dsp.Yin(x, 48000), 10);
+                Check(guide.Count == i + 1 && guide.Done[i], $"confirm string {6-i} from synthetic audio");
+            }
+            guide.Select(3);
+            Check(guide.Count == 5 && !guide.Done[3], "recheck just one string");
+            Feed(guide.Target, 10);
+            Check(guide.Count == 6, "finish after rechecking");
+            var drop = new TuningGuide(Chords.KnownTunings[3].midis);
+            Check(Math.Abs(drop.Target - 73.416) < 0.01, "Drop D uses its actual low note");
+            drop.Read(low, 0);
+            Check(drop.Cents > 190 && drop.Cents < TuningGuide.AdjustmentLimit, "guide the adjustment from standard E to Drop D");
+        }
+
+        void NavChecks()
+        {
+            GD.Print("== guitar menu navigation");
+            const double fs = 48000; int[] tun = { 40, 45, 50, 55, 59, 64 };
+            // plucks[i] = (string index 0..5 from the 6th, seconds since it was plucked); the window ends "now"
+            Spectrum Sp(params (int s, double age)[] plucks)
+            {
+                var x = new float[8192];
+                var rnd = new Random(3);
+                for (int k = 0; k < x.Length; k++)
+                {
+                    double t = (k - x.Length) / fs, v = 0.0005 * (rnd.NextDouble() * 2 - 1);
+                    foreach (var (s, age) in plucks)
+                    {
+                        double ts = t + age; if (ts < 0) continue;
+                        double f = Chords.MidiFreq(tun[s]);
+                        for (int h = 1; h <= 6; h++) v += 0.05 / h * Math.Exp(-ts * 1.5) * Math.Sin(2 * Math.PI * f * h * ts);
+                    }
+                    x[k] = (float)v;
+                }
+                return Dsp.ComputeSpectrum(x, fs);
+            }
+            var quiet = Sp();
+            Check(GuitarNav.Classify(quiet, Sp((0, 0.17)), tun) == GuitarNav.Move.Next, "6th string = forward");
+            Check(GuitarNav.Classify(quiet, Sp((5, 0.17)), tun) == GuitarNav.Move.Prev, "1st string = back");
+            Check(GuitarNav.Classify(quiet, Sp((0, 0.17), (1, 0.17), (2, 0.16), (3, 0.16), (4, 0.15), (5, 0.15)), tun) == GuitarNav.Move.Enter, "strum = enter");
+            Check(GuitarNav.Classify(quiet, Sp((2, 0.17)), tun) == GuitarNav.Move.None, "another string = nothing");
+            Check(GuitarNav.Classify(quiet, quiet, tun) == GuitarNav.Move.None, "silence = nothing");
+            // the 6th string still rings from 0.6 s ago and now the 1st is plucked
+            Check(GuitarNav.Classify(Sp((0, 0.43)), Sp((0, 0.6), (5, 0.17)), tun) == GuitarNav.Move.Prev, "1st string over a ringing 6th = back");
+            // a strum still rings and the 6th is plucked again
+            var ring = new[] { (0, 0.8), (1, 0.8), (2, 0.8), (3, 0.8), (4, 0.8), (5, 0.8) };
+            var ringPre = ring.Select(p => (p.Item1, p.Item2 - 0.17)).ToArray();
+            Check(GuitarNav.Classify(Sp(ringPre), Sp(ring.Append((5, 0.17)).ToArray()), tun) != GuitarNav.Move.Enter, "ringing strum is not a new enter");
+        }
+
         void EditorChecks()
         {
             GD.Print("== editor");
@@ -57,6 +162,34 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void PracticeChecks()
+        {
+            GD.Print("== practice");
+            var song = SongEdit.NewSong("Test", 120, 4);
+            var tr = song.Tracks[0];
+            var p = new SongPlayer();
+            p.SetSong(song); p.SetTrack(tr);
+            p.SetLoop(3, 1);
+            Check(p.Loop.a == tr.Measures[2].Start && p.Loop.b == tr.Measures[3].Start, "reversed range becomes one bar");
+            p.Stop(); p.Play();
+            var before = p.Pos;
+            p.Pause(); p.Play();
+            Check(p.Pos == before && p.Pre.Count == 4, "pause during count-in does not move the start");
+            p.WaitMode = true; p.Stop(); p.Play();
+            Check(p.Pos == p.Loop.a && p.Pre.Count == 0, "restart at loop start in Learn");
+            p.Waiting = true; p.Release();
+            Check(!p.Waiting && p.Ei == 1, "release advances one target");
+            var s = new GameSession();
+            s.Add(0, "perfect"); s.Retried.Add(1); s.Add(1, "good"); s.Add(2, "miss");
+            Check(s.Completed == 2 && s.FirstTry == 1, "distinguish completed, retried and skipped");
+            s.NewPass();
+            Check(s.Completed == 0 && s.FirstTry == 0 && s.Retried.Count == 0, "loop clears previous attempts");
+            Check(GameSession.Ranked(2, false, false, 0, 1) &&
+                !GameSession.Ranked(1, false, false, 0, 1) && !GameSession.Ranked(2, true, false, 0, 1) &&
+                !GameSession.Ranked(2, false, true, 0, 1) && !GameSession.Ranked(2, false, false, 1, 1) &&
+                !GameSession.Ranked(2, false, false, 0, 0.75), "only full original challenges at tempo qualify");
+        }
+
         public override void _Ready()
         {
             foreach (var a in OS.GetCmdlineUserArgs())
@@ -75,7 +208,39 @@ namespace GuitarProGamer
                     }
                     GetTree().Quit(); return;
                 }
+            if (OS.GetEnvironment("GPG_TEST") == "1" && OS.GetCmdlineUserArgs().Contains("--trash-test"))
+            {
+                string dir = System.IO.Directory.CreateTempSubdirectory("gpg-trash-test-").FullName;
+                string file = dir.PathJoin("practice.rsong");
+                string[] neighbors = { dir.PathJoin("second.rsong"), dir.PathJoin("notes.txt"), file + ".bak" };
+                foreach (string path in neighbors.Append(file)) System.IO.File.WriteAllText(path, "fixture");
+                Check(LibraryView.TrashSong(neighbors[1]) == Error.InvalidParameter, "reject non-song files");
+                var result = LibraryView.TrashSong(file);
+                Check(neighbors.All(p => System.IO.File.ReadAllText(p) == "fixture"), "shared folder intact");
+                Check(result == Error.Ok ? !System.IO.File.Exists(file) : System.IO.File.Exists(file), $"trash or preserve on failure ({result})");
+                foreach (string path in neighbors.Append(file)) System.IO.File.Delete(path);
+                System.IO.Directory.Delete(dir);
+                GetTree().Quit(fails); return;
+            }
+            const string captures = """
+                [{"index":11,"source":4,"properties":{"application.process.id":"123"}},
+                 {"index":12,"source":5,"properties":{"application.process.id":"456"}}]
+                """;
+            Check(PulseInput.FindCapture(captures, 456) == (12u,5u), "identify our capture by process ID");
+            Check(PulseInput.FindCapture(captures, 789) == null, "never redirect another client's input");
             EditorChecks();
+            LibraryChecks();
+            TuningChecks();
+            NavChecks();
+            PracticeChecks();
+            var exercise = SongLoader.Load("res://canciones/02_acordes_basicos.gp5").song;
+            var stats = SongStats.Compute(exercise);
+            var cached = SongStats.FromJson(System.Text.Json.Nodes.JsonNode.Parse(stats.ToJson().ToJsonString()).AsObject());
+            Check(cached != null && cached.Tracks[0].Tuning.SequenceEqual(stats.Tracks[0].Tuning) &&
+                cached.Tracks[0].Shapes.Count == 3 && cached.Tracks[0].Shapes.Select(ChordUtil.ShapeKey)
+                    .SequenceEqual(stats.Tracks[0].Shapes.Select(ChordUtil.ShapeKey)), "catalog preserves chord diagrams and tuning");
+            Check(cached != null && cached.Tracks[0].FretMask == stats.Tracks[0].FretMask &&
+                cached.Tracks[0].ChordNames.SetEquals(stats.Tracks[0].ChordNames), "cache keeps frets and chord filter data");
             GD.Print("== songs");
             foreach (var f in DirAccess.GetFilesAt("res://canciones"))
             {

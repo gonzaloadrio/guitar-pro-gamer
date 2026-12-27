@@ -11,19 +11,34 @@ namespace GuitarProGamer
 	{
 		readonly Main app;
 		public SectionBar Timeline; public ChordPanel ChordPanelView; public HudOverlay Hud; public ScrubArea Scrub;
-		public OptionButton TrackBox, ModeBox; public HSlider SpeedSlider; public SpinBox MeasSpin; public Button PlayBtn, PowerBtn;
-		public Label TitleLbl, BestLbl, XpLbl, InfoLbl, WarnLbl, SpeedLbl; public ProgressBar XpBar;
+		public OptionButton TrackBox; public HSlider SpeedSlider; public SpinBox MeasSpin; public Button PlayBtn, PowerBtn;
+		public Label TitleLbl, ArtistLbl, InfoLbl, WarnLbl, SpeedLbl;
+		readonly List<Button> modes = new();
+		Button loop, listen, skip, mix, checkInput;
+		Control drawer, audioControls, learning;
+		Label input;
+		public int SelectedMode { get; private set; }
+		public bool Expanded => drawer.Visible || Spectro.Visible;
+		public void SelectMode(int mode)
+		{
+			SelectedMode = Math.Clamp(mode, 0, 2);
+			for (int i = 0; i < modes.Count; i++) modes[i].SetPressedNoSignal(i == SelectedMode);
+			learning.Visible = SelectedMode == 1;
+			audioControls.Visible = !learning.Visible;
+			Cfg.Set("mode", SelectedMode, false);
+			ApplyOpts();
+		}
 		public Control WarnRow; public Button WarnBtn; Action _warnAction;
 		public MeterBar Meter; public SpectroView Spectro; public Control BackingCol;
 		readonly Dictionary<string, CheckBox> _checks = new();
 		string _playIcon = "";
-		Control _head, _bottom; bool _immersive; double _lastMouse; Tween _fade;
+		Control _top, _bottom; bool _immersive;
 
 		public GameScreen(Main a) { app = a; }
 
 		public double HorizonTicks => app.Highway.HorizonTicks;
 		public string CurrentTrackName => TrackBox != null && TrackBox.Selected >= 0 ? TrackBox.GetItemText(TrackBox.Selected) : "";
-		public int SelectedMode => ModeBox?.Selected ?? 0;
+
 		public CheckBox Check(string key) => _checks.TryGetValue(key, out var c) ? c : null;
 
 		// ================================================================ layout
@@ -40,46 +55,53 @@ namespace GuitarProGamer
 			AddChild(Scrub);
 			Hud = new HudOverlay(app); Hud.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); AddChild(Hud);
 
-			// ---------- top: header + bar strip
-			var top = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+			var top = UiSkin.Col(6);
 			top.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide);
-			top.OffsetLeft = 16; top.OffsetRight = -16; top.OffsetTop = 10;
-			top.AddThemeConstantOverride("separation", 6);
+			top.OffsetLeft = 24; top.OffsetRight = -24; top.OffsetTop = 16;
 			AddChild(top);
-			var head = new HBoxContainer(); head.AddThemeConstantOverride("separation", 8);
-			_head = head;
+			TitleLbl = UiSkin.Lbl("", 22, Colors.White);
+			TitleLbl.AddThemeFontOverride("font", UiSkin.TitleFont);
+			ArtistLbl = UiSkin.Lbl("", 14, UiSkin.Cyan);
+			foreach (var l in new[] { TitleLbl, ArtistLbl })
+			{
+				l.ClipText = true; l.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+			}
+			var titles = UiSkin.Col(0, TitleLbl, ArtistLbl);
+			titles.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+			titles.CustomMinimumSize = new Vector2(140, 0);
+			var head = UiSkin.Row(UiSkin.IconBtn("folder", I18n.T("Songs"), () => app.ShowScreen("lib")), titles);
+			_top = top;
 			top.AddChild(head);
-			head.AddChild(UiSkin.IconBtn("home", I18n.T("Songs"), () => app.ShowScreen("lib")));
-			head.AddChild(UiSkin.IconBtn("folder", I18n.T("Search songs"), () => app.Dialogs.OpenSearch()));
-			var titleCol = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-			titleCol.AddThemeConstantOverride("separation", -2);
-			TitleLbl = UiSkin.Lbl("", 20, Colors.White); TitleLbl.ClipText = true; TitleLbl.CustomMinimumSize = new Vector2(80, 0); BestLbl = UiSkin.Lbl("", 12, UiSkin.Dim);
-			titleCol.AddChild(TitleLbl); titleCol.AddChild(BestLbl);
-			head.AddChild(titleCol);
-			TrackBox = new OptionButton { CustomMinimumSize = new Vector2(300, 40), ClipText = true, FocusMode = FocusModeEnum.None, Flat = false };
-			TrackBox.ItemSelected += _ => app.Songs.OnTrack();
-			head.AddChild(TrackBox);
-			ModeBox = new OptionButton { CustomMinimumSize = new Vector2(250, 40), ClipText = false, FocusMode = FocusModeEnum.None };
-			foreach (var m in Main.Modes) ModeBox.AddItem(I18n.T(m));
-			ModeBox.Select(Math.Clamp(Cfg.GetI("mode", 0), 0, 2));
-			ModeBox.ItemSelected += i => { Cfg.Set("mode", (int)i); ApplyOpts(); app.Judge.ResetRun(); };
-			var xpCol = new VBoxContainer { CustomMinimumSize = new Vector2(110, 0) };
-			xpCol.AddThemeConstantOverride("separation", 2);
-			XpLbl = UiSkin.Lbl("", 12, UiSkin.Text, HorizontalAlignment.Right);
-			XpBar = new ProgressBar { ShowPercentage = false, CustomMinimumSize = new Vector2(110, 8) };
-			xpCol.AddChild(XpLbl); xpCol.AddChild(XpBar);
-			head.AddChild(xpCol);
+			var group = new ButtonGroup();
+			foreach (string name in new[] { "Listen", "Learn", "Challenge" })
+			{
+				int index = modes.Count;
+				var tab = ActionButton(name, () => SwitchMode(index));
+				tab.ToggleMode = true; tab.ButtonGroup = group;
+				tab.TooltipText = I18n.T(Main.Modes[index]);
+				tab.CustomMinimumSize = new Vector2(102, 40);
+				tab.AddThemeStyleboxOverride("normal", UiSkin.Box(new Color("#111e32"), null, 8));
+				modes.Add(tab); head.AddChild(tab);
+			}
+			var tools = UiSkin.Row();
+			tools.Alignment = BoxContainer.AlignmentMode.End;
+			tools.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+			input = UiSkin.Lbl("", 13, UiSkin.Dim);
+			Meter = new MeterBar { Eng = app.Eng, CustomMinimumSize = new Vector2(96, 7), TooltipText = I18n.T("click: show spectrogram"), MouseFilter = MouseFilterEnum.Stop };
+			Meter.GuiInput += e => { if (e is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left) SetStrip(!Spectro.Visible); };
+			var signal = UiSkin.Col(5, input, Meter);
+			signal.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+			tools.AddChild(signal);
 			PowerBtn = UiSkin.IconBtn("power", I18n.T("Amp on / off"), null, true);
 			PowerBtn.Toggled += on => { if (on) app.Audio.StartAudio(); else app.Audio.StopAudio(); };
-			head.AddChild(PowerBtn);
-			head.AddChild(UiSkin.IconBtn("menu", I18n.T("Menu (Esc)"), () => app.Dialogs.OpenPause()));
-			Timeline = new SectionBar { Player = app.Player };
-			Timeline.MeasureClicked += n => { app.Judge.ResetRun(); app.Player.SeekMeasure(n); };
-			Timeline.LoopSelected += (a, b) =>
-			{
-				Cfg.Set("loop_a", a, false); Cfg.Set("loop_b", b, false); Cfg.Set("loop_on", true); ApplyOpts(); app.Judge.ResetRun();
-			};
-			Timeline.LoopCleared += () => { Cfg.Set("loop_on", false); ApplyOpts(); app.Judge.ResetRun(); };
+			tools.AddChild(PowerBtn);
+			tools.AddChild(UiSkin.IconBtn("tuner", I18n.T("Tuner"), () => app.Dialogs.Tuner.OpenTuner(true)));
+			tools.AddChild(UiSkin.IconBtn("menu", I18n.T("Menu (Esc)"), () => app.Dialogs.OpenPause()));
+			head.AddChild(tools);
+			Timeline = new SectionBar { Player = app.Player, TooltipText = I18n.T("Click to jump · drag to loop") };
+			Timeline.MeasureClicked += SeekBar;
+			Timeline.LoopSelected += SetLoop;
+			Timeline.LoopCleared += ClearLoop;
 			top.AddChild(Timeline);
 			// warning strip
 			WarnRow = new PanelContainer { Visible = false };
@@ -91,51 +113,37 @@ namespace GuitarProGamer
 			WarnRow.AddChild(wr);
 			top.AddChild(WarnRow);
 
-			// ---------- left: chord panel
 			ChordPanelView = new ChordPanel { Player = app.Player, MouseFilter = MouseFilterEnum.Ignore };
-			ChordPanelView.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
-			ChordPanelView.OffsetLeft = 12; ChordPanelView.OffsetTop = 158; ChordPanelView.OffsetRight = 12 + 210; ChordPanelView.OffsetBottom = 158 + 330;
 			AddChild(ChordPanelView);
 
-			// ---------- bottom: controls
-			var bottom = new PanelContainer { MouseFilter = MouseFilterEnum.Stop };
+			var bottom = new PanelContainer { MouseFilter = MouseFilterEnum.Stop, GrowVertical = GrowDirection.Begin };
 			bottom.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomWide);
-			bottom.OffsetLeft = 12; bottom.OffsetRight = -12; bottom.OffsetBottom = -10; bottom.GrowVertical = GrowDirection.Begin;
-			bottom.AddThemeStyleboxOverride("panel", UiSkin.Box(new Color(0.04f, 0.06f, 0.13f, 0.9f), UiSkin.Border, 16, 1, new Vector4(14, 8, 14, 8)));
+			bottom.OffsetLeft = 24; bottom.OffsetRight = -24; bottom.OffsetBottom = -16;
+			bottom.AddThemeStyleboxOverride("panel", UiSkin.Box(new Color("#0c1729f7"), new Color("#253d54"), 16, 1, new Vector4(14, 12, 14, 12)));
 			AddChild(bottom);
 			_bottom = bottom;
-			var bcol = new VBoxContainer(); bcol.AddThemeConstantOverride("separation", 6);
+			var bcol = UiSkin.Col(12);
 			bottom.AddChild(bcol);
-			Spectro = new SpectroView { CustomMinimumSize = new Vector2(0, 64), Visible = false };
-			Spectro.SensDb = Cfg.GetD("sens", -85.0);
+			Spectro = new SpectroView { CustomMinimumSize = new Vector2(0, 64), Visible = false, SensDb = Cfg.GetD("sens", -85.0) };
 			bcol.AddChild(Spectro);
-			// row 1: transport
-			var r1 = UiSkin.Row();
-			r1.AddChild(UiSkin.IconBtn("skip", I18n.T("Back to the start"), StopSong));
-			PlayBtn = UiSkin.IconBtn("play", I18n.T("Play / pause (Space)"), TogglePlay, false, 56, 40);
-			r1.AddChild(PlayBtn);
-			r1.AddChild(UiSkin.Lbl(I18n.T("Bar"), 13, UiSkin.Dim));
-			MeasSpin = new SpinBox { MinValue = 1, MaxValue = 1, Value = 1, CustomMinimumSize = new Vector2(86, 0) };
-			MeasSpin.ValueChanged += v => { app.Judge.ResetRun(); app.Player.SeekMeasure((int)v); };
-			r1.AddChild(MeasSpin);
-			InfoLbl = UiSkin.Lbl("", 13, UiSkin.Dim); InfoLbl.SizeFlagsHorizontal = SizeFlags.ExpandFill; InfoLbl.ClipText = true; InfoLbl.CustomMinimumSize = new Vector2(60, 0);
-			r1.AddChild(InfoLbl);
-			r1.AddChild(ModeBox);
-			r1.AddChild(UiSkin.Lbl(I18n.T("Speed"), 13, UiSkin.Dim));
-			SpeedSlider = UiSkin.Slider(30, 120, Cfg.GetD("speed", 100), 5, 170);
-			SpeedSlider.ValueChanged += v => { Cfg.Set("speed", v); ApplyOpts(); };
-			r1.AddChild(SpeedSlider);
-			SpeedLbl = UiSkin.Lbl("100 %", 13, UiSkin.Text); SpeedLbl.CustomMinimumSize = new Vector2(50, 0);
-			r1.AddChild(SpeedLbl);
-			bcol.AddChild(r1);
-			// row 2: display toggles, mixer, level meter
-			var r2 = UiSkin.Row();
+			var extra = UiSkin.Col(8);
+			drawer = extra; drawer.Visible = false;
+			bcol.AddChild(extra);
+			TrackBox = new OptionButton { CustomMinimumSize = new Vector2(190, 38), SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipText = true, FitToLongestItem = false };
+			TrackBox.ItemSelected += _ => app.Songs.OnTrack();
+			MeasSpin = new SpinBox { MinValue = 1, MaxValue = 1, Value = 1, CustomMinimumSize = new Vector2(85, 0) };
+			MeasSpin.ValueChanged += v => SeekBar((int)v);
+			var r2 = UiSkin.Row(TrackBox, UiSkin.Lbl(I18n.T("Bar")), MeasSpin);
+			extra.AddChild(r2);
 			foreach (var (key, label) in new[] { ("arrows", "Arrows"), ("strum", "Strum"), ("chords", "Chords"), ("fingers", "Fingers") })
 				r2.AddChild(BindCheck(key, I18n.T(label), true, null));
-			r2.AddChild(UiSkin.Spacer());
+			var sound = UiSkin.Row();
+			audioControls = UiSkin.Row();
+			sound.AddChild(audioControls);
+			extra.AddChild(sound);
 			var mixer = new (string label, string chk, string vol, double def, Action<double> apply)[]
 			{
-				("Metro", "metronome", "metro_vol", 0.7, v => app.Synth.SetClickVolume(v)),
+				("Metronome", "metronome", "metro_vol", 0.7, v => app.Synth.SetClickVolume(v)),
 				("Guide", "guide", "guide_vol", 0.7, v => app.Synth.SetGuideVolume(v)),
 				("Audio", "backing_on", "backing_vol", 0.8, v => app.Eng.SetBackingVolume(v)),
 			};
@@ -150,18 +158,106 @@ namespace GuitarProGamer
 				sl.ValueChanged += v => { Cfg.Set(mm.vol, v); mm.apply(v); };
 				box.AddChild(sl);
 				m.apply(Cfg.GetD(m.vol, m.def));
-				r2.AddChild(box);
+				(m.chk == "backing_on" ? sound : audioControls).AddChild(box);
 				if (m.label == "Audio") { BackingCol = box; box.Visible = false; }
 			}
-			Meter = new MeterBar { Eng = app.Eng, CustomMinimumSize = new Vector2(180, 22), TooltipText = I18n.T("click: show spectrogram"), MouseFilter = MouseFilterEnum.Stop };
-			Meter.GuiInput += e => { if (e is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left) SetStrip(!Spectro.Visible); };
-			r2.AddChild(Meter);
-			bcol.AddChild(r2);
+			sound.AddChild(UiSkin.Spacer());
+			sound.AddChild(ActionButton("Amp and sounds", () => app.Dialogs.Amp.Open()));
+			PlayBtn = UiSkin.IconBtn("play", I18n.T("Play / pause (Space)"), TogglePlay, false, 62, 46);
+			PlayBtn.AddThemeStyleboxOverride("normal", UiSkin.Box(UiSkin.Accent, null, 12));
+			PlayBtn.AddThemeStyleboxOverride("hover", UiSkin.Box(UiSkin.Cyan, null, 12));
+			foreach (var key in new[] { "icon_normal_color", "icon_hover_color" }) PlayBtn.AddThemeColorOverride(key, UiSkin.Bg);
+			InfoLbl = UiSkin.Lbl("", 15, UiSkin.Text);
+			InfoLbl.ClipText = true; InfoLbl.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+			loop = ActionButton("Loop", ToggleLoop);
+			loop.TooltipText = I18n.T("Repeat this bar · L");
+			listen = ActionButton("Hear · H", Hear);
+			skip = ActionButton("Skip · N", Skip);
+			learning = UiSkin.Row(listen, skip);
+			SpeedSlider = UiSkin.Slider(30, 120, Cfg.GetD("speed", 100), 5, 120);
+			SpeedSlider.ValueChanged += v => { Cfg.Set("speed", v); ApplyOpts(); app.Judge.SpeedChanged(); };
+			SpeedLbl = UiSkin.Lbl("", 17, UiSkin.Cyan);
+			SpeedLbl.CustomMinimumSize = new Vector2(60, 0);
+			mix = ActionButton("Controls", () => drawer.Visible = !drawer.Visible);
+			mix.ToggleMode = true;
+			checkInput = ActionButton("Check input", () => app.Dialogs.Settings.Open());
+			checkInput.AddThemeColorOverride("font_color", UiSkin.Orange);
+			checkInput.Hide();
+			SpeedSlider.TooltipText = I18n.T("Speed");
+			var row = UiSkin.Row(PlayBtn, UiSkin.IconBtn("skip", I18n.T("Back to the start"), StopSong),
+				InfoLbl, checkInput, learning, loop, SpeedSlider, SpeedLbl, mix, UiSkin.IconBtn("gear", I18n.T("Song options"), () => app.Dialogs.Options.Open()));
+			bcol.AddChild(row);
+			foreach (var c in row.GetChildren().Concat(head.GetChildren()).Concat(tools.GetChildren()).OfType<Button>())
+				c.FocusMode = FocusModeEnum.All;
+			SelectMode(Cfg.GetI("mode", 0));
 		}
+
+		static Button ActionButton(string text, Action action)
+		{
+			var b = UiSkin.Btn(I18n.T(text), action);
+			b.FocusMode = FocusModeEnum.All;
+			b.CustomMinimumSize = new Vector2(0, 40);
+			return b;
+		}
+
+		void SwitchMode(int mode)
+		{
+			if (mode == SelectedMode) return;
+			var p = app.Player;
+			bool resume = p.Playing;
+			p.Pause();
+			if (p.Track != null) p.SeekTick(p.Pos);
+			SelectMode(mode);
+			app.Judge.ResetRun();
+			if (resume) TogglePlay();
+		}
+
+		void SeekBar(int bar)
+		{
+			var p = app.Player;
+			if (p.Track == null) return;
+			p.SeekMeasure(bar);
+			if (p.HasLoop && (p.Pos < p.Loop.a || p.Pos >= p.Loop.b)) ClearLoop();
+			else app.Judge.ResetRun();
+		}
+
+		public void SetLoop(int a, int b)
+		{
+			var p = app.Player;
+			if (p.Track == null) return;
+			a = Math.Clamp(a, 1, p.Track.Measures.Count);
+			b = Math.Clamp(b, a, p.Track.Measures.Count);
+			Cfg.Set("loop_a", a, false); Cfg.Set("loop_b", b, false); Cfg.Set("loop_on", true);
+			ApplyOpts(); SeekBar(a);
+		}
+
+		public void ClearLoop()
+		{
+			Cfg.Set("loop_on", false); ApplyOpts(); app.Judge.ResetRun();
+		}
+
+		public void ToggleLoop()
+		{
+			if (app.Player.HasLoop) ClearLoop();
+			else if (app.Player.Track != null)
+			{
+				int bar = Math.Max(1, app.Player.Track.Measures.FindLastIndex(m => m.Start <= app.Player.Pos) + 1);
+				SetLoop(bar, bar);
+			}
+		}
+
+		public void Hear()
+		{
+			if (app.Player.WaitMode && app.Player.Waiting && app.Player.CurrentEvent() is SEvent ev)
+				app.Judge.Preview(ev);
+		}
+
+		public void Skip() => app.Judge.SkipTarget();
+		public void Restart() { StopSong(); TogglePlay(); }
 
 		CheckBox BindCheck(string key, string label, bool def, Action<bool> after)
 		{
-			var c = new CheckBox { Text = label, ButtonPressed = Cfg.GetB(key, def), FocusMode = FocusModeEnum.None };
+			var c = new CheckBox { Text = label, ButtonPressed = Cfg.GetB(key, def), FocusMode = FocusModeEnum.All };
 			c.Toggled += v => { Cfg.Set(key, v); ApplyOpts(); after?.Invoke(v); };
 			_checks[key] = c;
 			return c;
@@ -175,39 +271,41 @@ namespace GuitarProGamer
 			p.Metronome = Cfg.GetB("metronome", true);
 			p.GuideOn = Cfg.GetB("guide", true);
 			p.Speed = SpeedSlider.Value / 100.0;
-			p.WaitMode = ModeBox.Selected == 1;
+			p.WaitMode = SelectedMode == 1;
+			p.CountInBars = Math.Clamp(Cfg.GetI("countin", 1), 0, 2);
 			if (Cfg.GetB("loop_on", false)) p.SetLoop(Cfg.GetI("loop_a", 1), Cfg.GetI("loop_b", 4)); else p.SetLoop(-1, -1);
 			var h = app.Highway;
 			h.Arrows = Cfg.GetB("arrows", true); h.Strum = Cfg.GetB("strum", true); h.ShowChords = Cfg.GetB("chords", true); h.Fingers = Cfg.GetB("fingers", true);
 			h.Colors = Cfg.GetS("colors", "a"); h.ThickTop = Cfg.GetB("thick_top", true); h.Zoom = Cfg.GetD("zoom", 1.0);
 			SpeedLbl.Text = $"{(int)SpeedSlider.Value} %";
+			loop.Text = p.HasLoop ? I18n.F("Loop %d–%d ×", Cfg.GetI("loop_a", 1), Cfg.GetI("loop_b", 4)) : I18n.T("Loop");
+			loop.AddThemeColorOverride("font_color", p.HasLoop ? UiSkin.Gold : UiSkin.Text);
 			Timeline?.QueueRedraw();
 		}
 
-		/// <summary>While a song is playing and the mouse is still, the controls fade out so only the highway, the bar strip and the score remain.</summary>
+		// Visibility, not opacity: hidden controls must not receive clicks or keyboard focus.
 		public void SetImmersive(bool on)
 		{
-			if (on == _immersive || _head == null) return;
+			if (on == _immersive || _top == null) return;
 			_immersive = on;
+			_top.Visible = _bottom.Visible = Scrub.Visible = !on;
+			ChordPanelView.Visible = !on && ChordPanelView.HasItems && (app.Highway.ShowChords || app.Player.WaitMode);
 			Input.MouseMode = on ? Input.MouseModeEnum.Hidden : Input.MouseModeEnum.Visible;
-			_fade?.Kill();
-			_fade = CreateTween().SetParallel();
-			float a = on ? 0f : 1f; double t = on ? 0.6 : 0.15;
-			_fade.TweenProperty(_head, "modulate:a", a, t);
-			_fade.TweenProperty(_bottom, "modulate:a", a, t);
+			Hud.QueueRedraw();
 		}
 
 		public override void _Input(InputEvent e)
 		{
-			if (!IsVisibleInTree()) return;
-			if (e is InputEventMouseMotion mm && mm.Relative.LengthSquared() > 0) { _lastMouse = Time.GetTicksMsec() / 1000.0; SetImmersive(false); }
-			else if (e is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex is MouseButton.Left or MouseButton.Right)
+			if (!_immersive || !IsVisibleInTree() || !app.Player.Playing) return;
+			if (e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
 			{
-				_lastMouse = Time.GetTicksMsec() / 1000.0;
-				// the first click only brings the controls back, so it cannot hit a button you could not see
-				if (_immersive) { SetImmersive(false); GetViewport().SetInputAsHandled(); }
+				app.Player.Pause();
+				SetImmersive(false);
+				GetViewport().SetInputAsHandled();
 			}
 		}
+
+		public bool Immersive => _immersive;
 
 		public void SetStrip(bool on) { Spectro.Visible = on; }
 
@@ -217,17 +315,19 @@ namespace GuitarProGamer
 			if (p.Track == null) return;
 			if (p.Playing) { p.Pause(); return; }
 			if (!app.Eng.Running) app.Audio.StartAudio();
-			if (p.Finished) app.Judge.ResetRun();
+			if (p.Finished) StopSong();
 			p.Play(true);
 		}
 
 		void StopSong() { app.Player.Stop(); app.Judge.ResetRun(); }
 
-		void ScrubBegin() { app.Judge.WasPlaying = app.Player.Playing; app.Player.Pause(); app.Judge.ResetRun(); app.Highway.BeginDrag(); }
+		void ScrubBegin() { app.Judge.WasPlaying = app.Player.Playing; app.Player.Pause(); app.Highway.BeginDrag(); }
 		void ScrubTo(double tick) { app.Player.SeekTick(tick); Timeline.QueueRedraw(); }
 		void ScrubEnd()
 		{
 			app.Highway.EndDrag();
+			if (app.Player.HasLoop && (app.Player.Pos < app.Player.Loop.a || app.Player.Pos >= app.Player.Loop.b)) ClearLoop();
+			else app.Judge.ResetRun();
 			if (app.Judge.WasPlaying && app.Player.Track != null) app.Player.Play(false);
 			app.Judge.WasPlaying = false;
 		}
@@ -236,18 +336,9 @@ namespace GuitarProGamer
 		{
 			if (TitleLbl == null) return;
 			var s = app.Song;
-			TitleLbl.Text = s != null ? (s.Artist != "" ? $"{s.Title} — {s.Artist}" : s.Title) : I18n.T("No song: press “Search”");
-			long xp = Cfg.Xp;
-			var lv = Cfg.LevelOf(xp);
-			XpLbl.Text = I18n.F("Level %d · %d XP", lv.lvl, xp);
-			XpBar.MaxValue = lv.hi - lv.lo; XpBar.Value = xp - lv.lo;
-			var e = app.ProgressKey != "" ? Cfg.ProgEntry(app.ProgressKey) : null;
-			if (e != null && Cfg.EI(e, "plays") > 0)
-			{
-				int st = Cfg.EI(e, "stars");
-				BestLbl.Text = I18n.F("Your best: %s%s %d %% · %d pts · %d plays", new string('★', st), new string('☆', 3 - st), Cfg.EI(e, "best_acc"), Cfg.EI(e, "best_score"), Cfg.EI(e, "plays"));
-			}
-			else BestLbl.Text = "";
+			TitleLbl.Text = s?.Title ?? I18n.T("No song: press “Search”");
+			ArtistLbl.Text = s?.Artist ?? "";
+			TitleLbl.TooltipText = TitleLbl.Text;
 		}
 
 		public void Flash() { if (app.Highway != null) app.Highway.FlashUntil = Time.GetTicksMsec() / 1000.0 + 0.35; }
@@ -273,20 +364,29 @@ namespace GuitarProGamer
 			string ico = p.Playing ? "pause" : "play";
 			if (ico != _playIcon) { _playIcon = ico; PlayBtn.Icon = UiSkin.Icon(ico); }
 			Hud.QueueRedraw();
-			SetImmersive(p.Playing && !app.Dialogs.AnyOpen && Cfg.GetB("immersive", true) && Time.GetTicksMsec() / 1000.0 - _lastMouse > 2.5);
+			SetImmersive(p.Playing && !app.Dialogs.AnyOpen && !app.Result.Visible && Cfg.GetB("immersive", true));
+			if (_immersive) return;
 			if (p.Playing || frame % 6 == 0) Timeline.QueueRedraw();
 			if (frame % 3 == 0)
 			{
+				ChordPanelView.Position = new Vector2(28, WarnRow.Visible ? 162 : 132);
+				ChordPanelView.Size = new Vector2(Math.Clamp(Size.X * 0.175f, 160, 226), Size.Y * 0.60f - ChordPanelView.Position.Y);
 				ChordPanelView.Refresh();
-				ChordPanelView.Visible = ChordPanelView.HasItems;
+				skip.Disabled = listen.Disabled = !p.Waiting;
+				bool active = app.Eng.InPeak > 0.002;
+				bool quiet = app.Eng.Running && app.Mode != 0 && SongPlayer.NowS() - app.Eng.LastSignal > 4;
+				checkInput.Visible = quiet && !active && (p.Playing || p.Waiting);
+				input.Text = I18n.T(!app.Eng.Running ? "Audio off" : active ? "Signal" : "Input");
+				input.AddThemeColorOverride("font_color", active ? UiSkin.Green : UiSkin.Cyan);
+				ChordPanelView.Visible = ChordPanelView.HasItems && (app.Highway.ShowChords || p.WaitMode);
 				if (p.Track != null)
 				{
 					var tr = app.Shown;
 					var m = tr.Measures[0];
 					foreach (var mm in tr.Measures) if (mm.Start <= p.Pos) m = mm;
 					if ((int)MeasSpin.Value != m.Number && !MeasSpin.GetLineEdit().HasFocus()) MeasSpin.SetValueNoSignal(m.Number);
-					InfoLbl.Text = I18n.F("Bar %d of %d · %.0f bpm%s", m.Number, tr.Measures.Count, app.Song.BpmAt(p.Pos) * p.Speed,
-						tr.AdaptNote != "" ? "   ⚠ " + I18n.Data(tr.AdaptNote) : "");
+					InfoLbl.Text = I18n.F("Bar %d of %d", m.Number, tr.Measures.Count) + $"   ·   {app.Song.BpmAt(p.Pos) * p.Speed:0} BPM";
+					InfoLbl.TooltipText = I18n.Data(tr.AdaptNote);
 				}
 			}
 			if (frame % 2 == 0)

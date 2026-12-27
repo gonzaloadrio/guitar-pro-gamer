@@ -126,8 +126,8 @@ namespace GuitarProGamer
         /// <summary>Closes the top-most open window (for Esc). Returns true if there was one.</summary>
         public bool CloseTop()
         {
-            for (int i = All.Count - 1; i >= 0; i--)
-                if (All[i].Visible) { All[i].Close(); return true; }
+            var top = All.Where(w => w.Visible).MaxBy(w => w.GetIndex());
+            if (top != null) { top.Close(); return true; }
             return false;
         }
 
@@ -137,25 +137,43 @@ namespace GuitarProGamer
     // ==================================================================== pause menu
     public partial class PauseDialog : ModalWindow
     {
-        public PauseDialog(Main a) : base(a, I18n.T("Paused"), new Vector2(420, 0))
+        readonly Button resume, loop, more;
+        readonly VBoxContainer tools = UiSkin.Col(6);
+        public PauseDialog(Main a) : base(a, I18n.T("Paused"), new Vector2(510, 0))
         {
-            void Item(string text, string icon, Action act)
+            Button Item(string text, string icon, Action act)
             {
-                var b = UiSkin.Btn(text, () => { Close(); act(); }, icon);
-                b.Alignment = HorizontalAlignment.Left; b.CustomMinimumSize = new Vector2(0, 42);
-                Body.AddChild(b);
+                var b = UiSkin.Btn(I18n.T(text), () => { Close(); act(); }, icon);
+                b.FocusMode = FocusModeEnum.All;
+                b.CustomMinimumSize = new Vector2(0, 42);
+                b.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                return b;
             }
-            Item(I18n.T("Resume"), "play", () => { });
-            Item(I18n.T("Restart this pass"), "skip", () => app.Judge.ResetRun());
-            Item(I18n.T("Choose another song"), "folder", () => app.ShowScreen("lib"));
-            Item(I18n.T("Song options"), "gear", () => app.Dialogs.Options.Open());
-            Item(I18n.T("Edit this song (notes, audio)"), "save", () => app.Editor.OpenCurrent("game"));
-            Item(I18n.T("Amp and sounds"), "amp", () => app.Dialogs.Amp.Open());
-            Item(I18n.T("Tuner"), "tuner", () => app.Dialogs.Tuner.OpenTuner());
-            Item(I18n.T("Chord trainer"), "trainer", () => app.Dialogs.Trainer.Open());
-            Item(I18n.T("Settings"), "gear", () => app.Dialogs.Settings.Open());
-            Item(I18n.T("Open a file…"), "folder", () => app.Dialogs.OpenDlg.PopupCenteredRatio(0.7f));
-            Item(I18n.T("Main menu"), "home", () => app.ShowScreen("menu"));
+            resume = Item("Resume", "play", app.Game.TogglePlay);
+            resume.AddThemeColorOverride("font_color", UiSkin.Accent);
+            Body.AddChild(resume);
+            loop = Item("Practice this bar", null, () => { app.Game.ToggleLoop(); app.Game.TogglePlay(); });
+            Body.AddChild(UiSkin.Row(loop, Item("Restart this pass", "skip", app.Game.Restart)));
+            Body.AddChild(UiSkin.Row(Item("Song options", "gear", () => app.Dialogs.Options.Open()),
+                Item("Choose another song", "folder", () => app.ShowScreen("lib"))));
+            Body.AddChild(UiSkin.Row(Item("Tuner", "tuner", () => app.Dialogs.Tuner.OpenTuner(true)),
+                Item("Amp and sounds", "amp", () => app.Dialogs.Amp.Open())));
+            more = UiSkin.Btn(I18n.T("More tools"), () => tools.Visible = !tools.Visible, "menu", true);
+            more.FocusMode = FocusModeEnum.All;
+            Body.AddChild(more);
+            tools.AddChild(Item("Edit this song (notes, audio)", "save", () => app.Editor.OpenCurrent("game")));
+            tools.AddChild(Item("Chord trainer", "trainer", () => app.Dialogs.Trainer.Open()));
+            tools.AddChild(Item("Settings", "gear", () => app.Dialogs.Settings.Open()));
+            tools.AddChild(Item("Open a file…", "folder", () => app.Dialogs.OpenDlg.PopupCenteredRatio(0.7f)));
+            Body.AddChild(tools);
+            Body.AddChild(Item("Main menu", "home", () => app.ShowScreen("menu")));
+        }
+
+        public override void OnOpen()
+        {
+            tools.Hide(); more.SetPressedNoSignal(false);
+            loop.Text = I18n.T(app.Player.HasLoop ? "Exit loop" : "Practice this bar");
+            resume.GrabFocus();
         }
     }
 
@@ -169,6 +187,7 @@ namespace GuitarProGamer
         {
             Body.AddChild(Check("Raise the speed when a pass is 90 % or better", "auto_speed", false));
             Body.AddChild(Check("Hide the controls while playing", "immersive", true));
+            Body.AddChild(Check("Show the fret number on the notes", "note_numbers", true));
             _order = Option(new[] { "Thick string on top", "Thin string on top" }, Cfg.GetB("thick_top", true) ? 0 : 1, i => { Cfg.Set("thick_top", i == 0); app.Game.ApplyOpts(); });
             Body.AddChild(Labeled("String order", _order));
             _colors = Option(new[] { "Colors: classic", "Colors: alternative" }, Cfg.GetS("colors", "a") == "a" ? 0 : 1, i => { Cfg.Set("colors", i == 0 ? "a" : "b"); app.Game.ApplyOpts(); });
@@ -179,18 +198,25 @@ namespace GuitarProGamer
             _diff = Option(new[] { "Difficulty: original", "Difficulty: easier (open chords)", "Difficulty: easiest (single notes)" }, Cfg.GetI("easy", 0), i => { Cfg.Set("easy", i); app.Songs.OnTrack(); });
             Body.AddChild(Labeled("Difficulty", _diff));
             Body.AddChild(new HSeparator());
-            _loopOn = Check("Repeat bars", "loop_on", false, _ => { app.Game.ApplyOpts(); app.Judge.ResetRun(); });
+            _loopOn = Check("Repeat bars", "loop_on", false, _ => UpdateRange());
             _a = new SpinBox { MinValue = 1, MaxValue = 999, Value = Cfg.GetI("loop_a", 1) };
             _b = new SpinBox { MinValue = 1, MaxValue = 999, Value = Cfg.GetI("loop_b", 4) };
-            _a.ValueChanged += v => { Cfg.Set("loop_a", (int)v); app.Game.ApplyOpts(); };
-            _b.ValueChanged += v => { Cfg.Set("loop_b", (int)v); app.Game.ApplyOpts(); };
+            _a.ValueChanged += v => { if (_b.Value < v) _b.SetValueNoSignal(v); UpdateRange(); };
+            _b.ValueChanged += v => { if (_a.Value > v) _a.SetValueNoSignal(v); UpdateRange(); };
             Body.AddChild(UiSkin.Row(_loopOn, UiSkin.Lbl(I18n.T("from bar"), 14, UiSkin.Dim), _a, UiSkin.Lbl(I18n.T("to"), 14, UiSkin.Dim), _b));
             Body.AddChild(UiSkin.Lbl(I18n.T("Tip: drag across the bar strip at the top to choose a block; double-click it to clear."), 12, UiSkin.Dim));
+        }
+
+        void UpdateRange()
+        {
+            if (_loopOn.ButtonPressed) app.Game.SetLoop((int)_a.Value, (int)_b.Value);
+            else if (app.Player.HasLoop) app.Game.ClearLoop();
         }
 
         public override void OnOpen()
         {
             int n = app.Shown?.Measures.Count ?? 999;
+            _a.SetValueNoSignal(1); _b.SetValueNoSignal(1);
             _a.MaxValue = n; _b.MaxValue = n;
             _a.SetValueNoSignal(Cfg.GetI("loop_a", 1)); _b.SetValueNoSignal(Cfg.GetI("loop_b", 4));
             _loopOn.SetPressedNoSignal(Cfg.GetB("loop_on", false));
@@ -233,6 +259,8 @@ namespace GuitarProGamer
             fs.Toggled += v => app.SetFullscreen(v);
             app.FullscreenChanged += v => fs.SetPressedNoSignal(v);
             Body.AddChild(Labeled("Display", fs));
+            Body.AddChild(Labeled("Guitar", Check("Use guitar in menu and library", "guitar_nav", true)));
+            Body.AddChild(Labeled("Guitar", Check("Use guitar in pause and results", "practice_nav", false)));
             Body.AddChild(Labeled("Frame rate", Option(new[] { "Screen refresh (V-Sync)", "60 fps", "120 fps", "144 fps", "240 fps (no V-Sync)" }, Cfg.GetI("fps", 0), i => { Cfg.Set("fps", i); ApplyFps(); })));
             _spec = Option(new[] { "Spectrogram: amp output", "Spectrogram: raw input" }, Cfg.GetS("spec_src", "out") == "out" ? 0 : 1, i => Cfg.Set("spec_src", i == 0 ? "out" : "in"));
             Body.AddChild(Labeled("Spectrogram source", _spec));
@@ -285,9 +313,11 @@ namespace GuitarProGamer
             }
             if (frame % 20 == 0)
             {
-                bool sil = now - Math.Max(app.Eng.LastSignal, app.Eng.StartedAt) > 8.0;
+                string status = !app.Eng.Running ? "audio off" : app.Eng.Connecting ? "Starting audio…" :
+                    app.Eng.WrongInput ? "Could not open the audio input." :
+                    app.Eng.LastSignal > 0 && now - app.Eng.LastSignal < 4 ? "signal OK" : "no input signal";
                 Status.Text = I18n.F("Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", AudioServer.GetOutputLatency() * 1000.0,
-                    sil && app.Eng.Running ? I18n.T("no input signal") : (app.Eng.Running ? I18n.T("signal OK") : I18n.T("audio off")), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
+                    I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
             }
         }
     }

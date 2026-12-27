@@ -20,9 +20,18 @@ namespace GuitarProGamer
         public double Pos;
         public double Speed = 1.0;
         public bool Metronome = true, GuideOn = true, WaitMode;
+        public int CountInBars = 1;                   // 0 = none, 1 = one bar of clicks, 2 = two bars
         public (int a, int b) Loop = (-1, -1);        // (start_tick, end_tick) or (-1,-1)
         public bool Waiting;
+        public const double LearnWindow = .20;
         public double ArmedTime;
+        // A target can be active while the song is still moving.
+        public bool Holding { get; private set; }
+        public void CheckDeadline(double now, double latency, double analysisUntil)
+        {
+            if (Waiting && now > Math.Max(ArmedTime + LearnWindow + latency, analysisUntil))
+                Holding = true;
+        }
         public bool Finished;
         public int Ei, Ci;
         public List<(int tick, bool accent)> Clicks = new();
@@ -34,7 +43,8 @@ namespace GuitarProGamer
         public int PassId;
         public double FreeBpm; public int FreePerBar = 4; public double FreeNext; public int FreeCount;
         long _lastUsec;
-        double _lastVp = -1.0;
+        double pausedAt;
+        double _lastVp = -1.0, countInTarget;
 
         public static double NowS() => Time.GetTicksUsec() / 1e6;
 
@@ -77,7 +87,8 @@ namespace GuitarProGamer
             Pos = Math.Clamp(tick, lo, Track.EndTick - 1);
             Ei = BisectLeft(EventTicks, Pos - 1);
             Ci = BisectLeft(ClickTicks, Pos);
-            Waiting = false; Finished = false; HasSync = false;
+            pausedAt = 0;
+            Waiting = Holding = false; Finished = false; HasSync = false; Pre.Clear(); Pi = 0;
         }
 
         public void SeekMeasure(int number)
@@ -90,7 +101,7 @@ namespace GuitarProGamer
             if (Track == null || mFrom < 1) { Loop = (-1, -1); return; }
             var ms = Track.Measures;
             var a = ms[Math.Clamp(mFrom - 1, 0, ms.Count - 1)];
-            var b = ms[Math.Clamp(mTo - 1, 0, ms.Count - 1)];
+            var b = ms[Math.Clamp(Math.Max(mFrom, mTo) - 1, 0, ms.Count - 1)];
             Loop = (a.Start, b.Start + b.Length);
         }
 
@@ -99,24 +110,35 @@ namespace GuitarProGamer
         public void Play(bool countIn = true)
         {
             if (Track == null) return;
-            if (Finished)
+            if (Finished || (HasLoop && (Pos < Loop.a || Pos >= Loop.b) && Pre.Count == 0))
             {
                 SeekTick(HasLoop ? Loop.a : Track.Measures[0].Start);
                 countIn = true;
             }
-            double start = Pos;
+            // Do not compound a count-in when pausing and resuming it.
+            if (Pre.Count > 0 && Pos < countInTarget) SeekTick(countInTarget);
+            double start = countInTarget = Pos;
             Pre = new();
             int step = TPQ * 4 / Track.Measures[0].Den;
             if (countIn && !WaitMode)
-                for (int k = 0; k < 3; k++) Pre.Add((start - (3 - k) * step, k == 0));
+            {
+                int per = Math.Max(Track.Measures[0].Num, 2), nb = per * Math.Clamp(CountInBars, 0, 2);
+                for (int k = 0; k < nb; k++) Pre.Add((start - (nb - k) * step, k % per == 0));
+            }
             Pi = 0;
-            if (Pre.Count > 0) Pos = start - 3 * step;
+            if (Pre.Count > 0) Pos = start - Pre.Count * step;
+            if (Waiting && pausedAt > 0) ArmedTime += NowS() - pausedAt;
+            pausedAt = 0;
             Playing = true;
             _lastUsec = (long)Time.GetTicksUsec();
             HasSync = false;
         }
 
-        public void Pause() { Playing = false; }
+        public void Pause()
+        {
+            if (Playing && Waiting) pausedAt = NowS();
+            Playing = false;
+        }
 
         public void Stop()
         {
@@ -126,7 +148,10 @@ namespace GuitarProGamer
 
         public void Release()
         {
-            if (Waiting) { Waiting = false; Ei++; _lastUsec = (long)Time.GetTicksUsec(); }
+            if (!Waiting) return;
+            if (Holding) _lastUsec = (long)Time.GetTicksUsec();
+            Waiting = Holding = false;
+            Ei++;
         }
 
         public SEvent CurrentEvent() => Track != null && Ei >= 0 && Ei < Track.Events.Count ? Track.Events[Ei] : null;
@@ -140,7 +165,7 @@ namespace GuitarProGamer
         /// <summary>Position to draw: the extrapolated clock minus the output latency (to see what you hear).</summary>
         public double VisualPos(double outLatency)
         {
-            if (!Playing || Waiting || !HasSync) return Pos;
+            if (!Playing || Holding || !HasSync) return Pos;
             double tps = SyncTps;
             double p = Pos - outLatency * tps;
             p = Math.Max(p, Pos - 0.3 * tps);
@@ -166,11 +191,15 @@ namespace GuitarProGamer
                     FreeNext += 60.0 / FreeBpm;
                 }
             }
-            if (!Playing || Track == null || Waiting) return;
+            if (!Playing || Track == null || Holding) return;
             double bpm = Song.BpmAt(Math.Max(Pos, 0.0));
             double tps = bpm / 60.0 * TPQ * Speed;
             double newPos = Pos + tps * dt;
+            // Keep the first event of the next bar out of this pass, including in Learn.
+            if (HasLoop) newPos = Math.Min(newPos, Loop.b);
+            else if (WaitMode) newPos = Math.Min(newPos, Track.EndTick);
             HasSync = true; SyncPos = newPos; SyncTime = t / 1e6; SyncTps = tps;
+            if (Waiting) { Pos = newPos; return; }
             while (Pi < Pre.Count && Pre[Pi].tick < newPos)
             {
                 if (Metronome) Click?.Invoke(Pre[Pi].accent);
@@ -190,7 +219,9 @@ namespace GuitarProGamer
                 var ev = Track.Events[Ei];
                 if (WaitMode && ev.Playable().Count > 0)
                 {
-                    Pos = ev.Tick; Waiting = true; ArmedTime = NowS();
+                    ArmedTime = t / 1e6 - (newPos - ev.Tick) / tps;
+                    Pos = newPos;
+                    Waiting = true;
                     return;
                 }
                 if (GuideOn && !WaitMode && ev.Tick >= Pos) Guide?.Invoke(ev);

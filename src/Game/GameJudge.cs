@@ -23,6 +23,29 @@ namespace GuitarProGamer
         readonly HashSet<int> claimed = new();
         int missPtr;
         public bool WasPlaying;
+        int startTick;
+        bool slowed;
+        double previewUntil;
+        public void Preview(SEvent ev)
+        {
+            // Avoid counting the reference note picked up through the speakers.
+            waitJob = null; lastOnset = 0;
+            previewUntil = SongPlayer.NowS() + 0.6;
+            app.Synth.PlayEvent(ev);
+        }
+        public bool IsRanked => GameSession.Ranked(app.Mode, Player.HasLoop,
+            startTick > (Player.Track?.Measures[0].Start ?? 0), Cfg.GetI("easy", 0), slowed ? 0 : Player.Speed);
+        public void SpeedChanged() { if (Player.Speed < 1 && (Player.Playing || Sess.Results.Count > 0)) slowed = true; }
+
+        public void SkipTarget()
+        {
+            if (!Player.WaitMode || !Player.Waiting) return;
+            waitJob = null;
+            lastOnset = 0;
+            Sess.BannerUntil = 0;
+            Sess.Add(Player.Ei, "miss");
+            Player.Release();
+        }
         // ---- guitar with the song stopped: if you play what is on screen (notes or chords), it is celebrated
         double freePrev, freeOnset, freeT0, freeCool;
         public class FreeJob { public string Id; public int Idx; public bool Single, Ok, Done; public List<SNote> Notes; }
@@ -33,6 +56,10 @@ namespace GuitarProGamer
         public void ResetRun()
         {
             Sess.Reset();
+            FreeJobs.Clear();
+            startTick = (int)Math.Ceiling(Player.Pos);
+            slowed = false; previewUntil = 0;
+            lastOnset = 0;
             onsets.Clear(); claimed.Clear();
             missPtr = Math.Max(Player.Ei, 0);
             scanT = SongPlayer.NowS();
@@ -138,7 +165,7 @@ namespace GuitarProGamer
                     var tr = Player.Track;
                     foreach (int idx in FreeCandidates())
                     {
-                        var notes = ChordUtil.ExpectedNotes(tr, tr.Events[idx]);
+                        var notes = tr.Events[idx].Playable();
                         string id = $"free_{idx}";
                         SubmitListen(id, notes);
                         FreeJobs.Add(new FreeJob { Id = id, Idx = idx, Single = notes.Count == 1, Notes = notes });
@@ -182,20 +209,32 @@ namespace GuitarProGamer
             Sess.BannerText = banner; Sess.BannerUntil = t + 1.4;
         }
 
+        public void CheckLearnDeadline()
+        {
+            // An attack inside the window gets time for pitch/chord analysis, even at its last instant.
+            double latency = Comp();
+            double onset = waitJob?.Onset ?? lastOnset;
+            double analysisUntil = 0;
+            if (onset > 0 && onset != waitRejected && Math.Abs(onset - latency - Player.ArmedTime) <= SongPlayer.LearnWindow)
+                analysisUntil = onset + .30;
+            Player.CheckDeadline(SongPlayer.NowS(), latency, analysisUntil);
+        }
+
         public void CheckWait()
         {
             double now = SongPlayer.NowS();
             double rms = Rms(Eng.Snapshot("in", 1024));
+            if (now < previewUntil) { rmsPrev = rms; return; }
             if (rms > Gate() && rms > 1.5 * Math.Max(rmsPrev, 0.004)) lastOnset = now;
             rmsPrev = rms;
             if (!Player.Waiting || Player.Track == null) { waitJob = null; return; }
             var ev = Player.CurrentEvent();
             if (ev == null) return;
-            var notes = ChordUtil.ExpectedNotes(Player.Track, ev);
+            var notes = ev.Playable();
             if (waitJob == null)
             {
                 double settle = notes.Count > 1 ? 0.2 : 0.1;
-                if (lastOnset > Player.ArmedTime - 0.25 && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
+                if (lastOnset > 0 && lastOnset - Comp() >= Player.ArmedTime - SongPlayer.LearnWindow && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
                 {
                     SubmitListen("wait", notes);
                     waitJob = new WaitJob { Idx = Player.Ei, Onset = lastOnset, Single = notes.Count == 1, Notes = notes };
@@ -220,19 +259,26 @@ namespace GuitarProGamer
             else { ok = r.Ok; extras = r.Extras; }
             if (ok)
             {
-                string grade = "good";
+                string grade = "perfect";
                 if (cents != null)
                 {
                     grade = GameSession.TierCents(cents.Value);
                     if (grade == "") grade = "ok";
                 }
-                Score(job.Idx, grade, null, cents, extras);
+                Sess.BannerUntil = 0;
+                double offsetMs = (job.Onset - Comp() - Player.ArmedTime) * 1000;
+                Score(job.Idx, grade, offsetMs, cents, extras);
                 Player.Release();
-                lastOnset = 0.0;
+                if (lastOnset == job.Onset) lastOnset = 0.0;
             }
             else
             {
                 waitRejected = job.Onset;
+                Sess.Retried.Add(job.Idx);
+                Sess.BannerText = !job.Single ? I18n.T("Check the open strings") :
+                    r.F > 0 ? I18n.F("Heard %s · try %s", Chords.MidiName((int)Math.Round(69 + 12 * Math.Log2(r.F / 440))), Chords.MidiName(notes[0].Midi)) :
+                    I18n.T("Play one string clearly");
+                Sess.BannerUntil = now + 2.0;
                 if (cents != null && Math.Abs(cents.Value) <= 100.0)
                 {
                     Sess.BannerText = I18n.F("Out of tune: %s (%+d cents)", I18n.T(cents > 0 ? "sharp" : "flat"), (int)Math.Round(cents.Value));
@@ -255,7 +301,8 @@ namespace GuitarProGamer
 
         public void CheckReto()
         {
-            if (!Player.HasSync || Player.Track == null) return;
+            if (!Player.HasSync || Player.Track == null || Player.Pi < Player.Pre.Count) return;
+            SpeedChanged();
             var tr = Player.Track;
             double now = SongPlayer.NowS();
             double tps = Player.SyncTps;
@@ -289,7 +336,7 @@ namespace GuitarProGamer
                         int a = SongPlayer.BisectLeft(ets, r_ - winT), b = SongPlayer.BisectLeft(ets, r_ + winT + 1.0);
                         for (int idx = a; idx < b; idx++)
                         {
-                            if (claimed.Contains(idx) || Sess.Results.ContainsKey(idx) || tr.Events[idx].Playable().Count == 0) continue;
+                            if (ets[idx] < startTick || claimed.Contains(idx) || Sess.Results.ContainsKey(idx) || tr.Events[idx].Playable().Count == 0) continue;
                             if (Player.HasLoop && !(Player.Loop.a <= ets[idx] && ets[idx] < Player.Loop.b)) continue;
                             double d = r_ - ets[idx];
                             if (best == null || Math.Abs(d) < Math.Abs(best.Value.d)) best = (idx, d);
@@ -308,7 +355,7 @@ namespace GuitarProGamer
             foreach (var o in onsets.ToList())
             {
                 string id = $"reto_{o.Idx}";
-                var notes = ChordUtil.ExpectedNotes(tr, tr.Events[o.Idx]);
+                var notes = tr.Events[o.Idx].Playable();
                 if (!o.Sent)
                 {
                     if (now >= o.Eval) { SubmitListen(id, notes); o.Sent = true; }
@@ -328,7 +375,7 @@ namespace GuitarProGamer
                         ptier = GameSession.TierCents(cents.Value);
                     }
                 }
-                else if (r.Ok) { ptier = "good"; ex = r.Extras; }
+                else if (r.Ok) { ptier = "perfect"; ex = r.Extras; }
                 Score(o.Idx, GameSession.Worst(GameSession.TierTiming(o.Dt), ptier), o.Dt, cents, ex);
             }
             double lim = TickAt(now) - winT;
@@ -344,7 +391,7 @@ namespace GuitarProGamer
             var tr = Player.Track;
             double now = Time.GetTicksMsec() / 1000.0;
             if (tr == null) return;
-            int lo = Player.HasLoop ? Player.Loop.a : tr.Measures[0].Start;
+            int lo = Math.Max(startTick, Player.HasLoop ? Player.Loop.a : tr.Measures[0].Start);
             int hi = Player.HasLoop ? Player.Loop.b : tr.EndTick;
             var idxs = new List<int>();
             for (int i = 0; i < tr.Events.Count; i++)
@@ -356,10 +403,12 @@ namespace GuitarProGamer
             {
                 foreach (int i in idxs) if (!Sess.Results.ContainsKey(i)) Score(i, "miss");
                 bool allMiss = idxs.All(i => Sess.Results[i].Grade == "miss");
-                if (allMiss) { Sess.BannerText = I18n.T("Pass without playing a single note: it doesn't count"); Sess.BannerUntil = now + 3.0; }
+                if (allMiss && !Player.WaitMode) { Sess.BannerText = I18n.T("Pass without playing a single note: it doesn't count"); Sess.BannerUntil = now + 3.0; }
                 else RecordPass(tr, idxs, now);
             }
             Sess.NewPass();
+            if (Player.HasLoop) { startTick = Player.Loop.a; lo = startTick; }
+            lastOnset = 0; waitJob = null;
             onsets.Clear(); claimed.Clear();
             missPtr = SongPlayer.BisectLeft(Player.EventTicks, lo);
             app.Game?.UpdateHud();
@@ -367,7 +416,8 @@ namespace GuitarProGamer
 
         void RecordPass(STrack tr, List<int> idxs, double now)
         {
-            double acc = Sess.Accuracy(idxs.Count);
+            bool learning = Player.WaitMode, ranked = IsRanked;
+            double acc = learning ? 100.0 * Sess.Completed / idxs.Count : Sess.Accuracy(idxs.Count);
             int stars = GameSession.StarsFor(acc);
             var e = Cfg.ProgEntry(app.ProgressKey, true);
             var meas = new Dictionary<int, (double sum, int n)>();
@@ -375,7 +425,8 @@ namespace GuitarProGamer
             {
                 int m = tr.Events[i].Measure;
                 meas.TryGetValue(m, out var a);
-                a.sum += GameSession.Grades[Sess.Results[i].Grade].Weight; a.n++;
+                double weight = GameSession.Grades[Sess.Results[i].Grade].Weight;
+                a.sum += learning ? (weight == 0 ? 0 : Sess.Retried.Contains(i) ? 0.5 : 1) : weight; a.n++;
                 meas[m] = a;
             }
             var mo = e["measures"] as JsonObject ?? new JsonObject();
@@ -385,16 +436,19 @@ namespace GuitarProGamer
                 int pct = (int)Math.Round(100.0 * kv.Value.sum / kv.Value.n);
                 mo[kv.Key.ToString()] = Math.Max(Cfg.EI(mo, kv.Key.ToString()), pct);
             }
-            bool record = Sess.Score > Cfg.EI(e, "best_score");
+            bool record = ranked && Sess.Score > Cfg.EI(e, "best_score");
             int prevAcc = Cfg.EI(e, "best_acc");
             e["plays"] = Cfg.EI(e, "plays") + 1;
-            e["best_score"] = Math.Max(Cfg.EI(e, "best_score"), Sess.Score);
-            e["best_acc"] = Math.Max(Cfg.EI(e, "best_acc"), (int)Math.Round(acc));
-            e["stars"] = Math.Max(Cfg.EI(e, "stars"), stars);
+            if (ranked)
+            {
+                e["best_score"] = Math.Max(Cfg.EI(e, "best_score"), Sess.Score);
+                e["best_acc"] = Math.Max(Cfg.EI(e, "best_acc"), (int)Math.Round(acc));
+                e["stars"] = Math.Max(Cfg.EI(e, "stars"), stars);
+            }
             long xp0 = Cfg.Xp;
             Cfg.Xp = xp0 + Sess.Score;
             int l0 = Cfg.LevelOf(xp0).lvl, l1 = Cfg.LevelOf(xp0 + Sess.Score).lvl;
-            var sum = new RunSummary { Acc = acc, Stars = stars, Score = Sess.Score, MaxCombo = Sess.MaxCombo, Counts = new(Sess.Counts), Record = record, LevelUp = l1 > l0 ? l1 : 0 };
+            var sum = new RunSummary { Learning = learning, Practice = !ranked, FirstTry = Sess.FirstTry, Completed = Sess.Completed, Total = idxs.Count, Acc = acc, Stars = stars, Score = Sess.Score, MaxCombo = Sess.MaxCombo, Counts = new(Sess.Counts), Record = record, LevelUp = l1 > l0 ? l1 : 0 };
             Sess.Summary = sum;
             Sess.SummaryUntil = now + 6.0;
             if (!Player.HasLoop)
@@ -404,11 +458,11 @@ namespace GuitarProGamer
                 var lv = Cfg.LevelOf(xp0 + Sess.Score);
                 sum.Full = true;
                 sum.Title = app.Song?.Title ?? ""; sum.Artist = app.Song?.Artist ?? ""; sum.Track = app.Game?.CurrentTrackName ?? "";
-                sum.PrevAcc = prevAcc; sum.XpBefore = xp0; sum.XpAfter = xp0 + Sess.Score; sum.Lvl = lv.lvl; sum.LvlLo = lv.lo; sum.LvlHi = lv.hi;
+                sum.PrevAcc = ranked ? prevAcc : 0; sum.XpBefore = xp0; sum.XpAfter = xp0 + Sess.Score; sum.Lvl = lv.lvl; sum.LvlLo = lv.lo; sum.LvlHi = lv.hi;
                 Sess.SummaryUntil = 0.0;
                 app.ShowResult(sum);
             }
-            if (Cfg.GetB("auto_speed", false) && acc >= 90.0 && app.SpeedPct < 100.0)
+            if (Cfg.GetB("auto_speed", false) && (learning ? 100.0 * Sess.FirstTry / idxs.Count : acc) >= 90.0 && app.SpeedPct < 100.0)
             {
                 app.SpeedPct = Math.Min(100.0, app.SpeedPct + 5.0);
                 Sess.BannerText = I18n.F("⚡ Mastered! Speed up to %d %%", (int)app.SpeedPct); Sess.BannerUntil = now + 4.0;

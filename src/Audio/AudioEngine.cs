@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace GuitarProGamer
 {
@@ -56,6 +58,10 @@ namespace GuitarProGamer
         public Dictionary<string, double> P_ = new();
         public bool Running, Muted;
         AudioStreamPlayer _mic;
+        CancellationTokenSource _routeCancel;
+        Task<(bool? verified, string message)> _route;
+        public bool Connecting => _route != null;
+        public bool WrongInput { get; private set; }
         int _rawIdx = -1, _ampIdx = -1, _backingIdx = -1, _clickIdx = -1;
         AudioEffectPitchShift _backingPitch;
         AudioEffectCapture _rawCap, _outCap;
@@ -183,8 +189,14 @@ namespace GuitarProGamer
             Stop();
             FramesIn = 0; AbsMaxIn = 0.0;
             GD.Print($"[audio] start: requested input='{inputDev}' output='{outputDev}'");
-            if (inputDev != "") AudioServer.InputDevice = inputDev;
+
             AudioServer.OutputDevice = outputDev != "" ? outputDev : "Default";
+            bool checkRoute = OS.GetName() == "Linux" && AudioServer.GetDriverName() == "PulseAudio"
+                && inputDev != "" && inputDev != "Default" && PulseInput.Available;
+            // Do not request a second asynchronous device switch while routing the
+            // live Pulse stream. It can replace the verified stream on restart.
+            if (!checkRoute) AudioServer.InputDevice = inputDev != "" ? inputDev : "Default";
+            AudioServer.SetBusMute(_ampIdx, Muted || checkRoute);
             _mic = new AudioStreamPlayer { Stream = new AudioStreamMicrophone(), Bus = "Raw" };
             AddChild(_mic);
             _mic.Play();
@@ -195,17 +207,36 @@ namespace GuitarProGamer
                 return I18n.T("Could not open the audio input.");
             }
             Running = true;
+            if (checkRoute)
+            {
+                _routeCancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var token = _routeCancel.Token;
+                _route = Task.Run(() => PulseInput.Route(inputDev, token), token);
+            }
             StartedAt = Time.GetTicksMsec() / 1000.0;
-            LastSignal = StartedAt;
+            LastSignal = 0;
             _gateOpen = true; _gateDb = 0.0;
             ApplyGateDb();
-            AudioServer.SetBusMute(_ampIdx, false);
+
             return "";
         }
 
+        void CancelRoute()
+        {
+            _routeCancel?.Cancel();
+            _routeCancel?.Dispose();
+            _routeCancel = null;
+            _route = null;
+        }
+
+        public override void _ExitTree() => CancelRoute();
+
         public void Stop()
         {
-            Running = false;
+            CancelRoute();
+            Running = WrongInput = false;
+            Array.Clear(_ring["in"]);
+            Array.Clear(_ring["out"]);
             if (_mic != null) { _mic.Stop(); _mic.QueueFree(); _mic = null; }
             _rawCap?.ClearBuffer();
             _outCap?.ClearBuffer();
@@ -250,6 +281,17 @@ namespace GuitarProGamer
         public override void _Process(double dt)
         {
             if (!Running) return;
+            if (_route != null)
+            {
+                if (!_route.IsCompleted) return;
+                var (verified, message) = _route.IsCompletedSuccessfully ? _route.Result : (false, "routing timed out");
+                GD.Print($"[audio] PulseAudio: {message}");
+                CancelRoute();
+                WrongInput = verified == false;
+                _rawCap.ClearBuffer();
+                _outCap.ClearBuffer();
+            }
+            if (WrongInput) return;
             int n = _rawCap.GetFramesAvailable();
             if (n > 0)
             {

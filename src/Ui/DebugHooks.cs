@@ -14,6 +14,9 @@ namespace GuitarProGamer
         // simulated student with synthetic audio (port of tests/sim_game.gd)
         readonly List<(double[] f, int n0)> _tones = new(); readonly HashSet<int> _played = new(); double _last; bool _simStarted; int _finishedAt = -1; readonly HashSet<int> _printed = new();
         static readonly Dictionary<int, (double dt, int semis, double cents)?> Plan = new() { [10] = (-0.090, 0, 0.0), [11] = (0.150, 0, 0.0), [12] = (0.0, 2, 0.0), [13] = null, [14] = (0.0, 0, -35.0) }; double _back = 300;
+        bool timingTest;
+        readonly double[] timingPlan = { 0, -.14, .15, .45 };
+        public bool SimulatingInput => _simAudio;
         public string StartScreen; int _simIdx;
 
         public DebugHooks(Main a)
@@ -21,11 +24,19 @@ namespace GuitarProGamer
             app = a;
             foreach (var arg in OS.GetCmdlineUserArgs())
             {
-                if (arg.StartsWith("--shot=")) _shot = arg[7..];
+                if (arg == "--audio-check" && OS.GetEnvironment("GPG_TEST") == "1")
+                {
+                    audioCheck = true;
+                    app.Eng.Muted = true;
+                    StartScreen = "menu";
+                }
+                else if (arg == "--practice-test" && OS.GetEnvironment("GPG_TEST") == "1") { practiceTest = true; StartScreen = "game"; }
+                else if (arg == "--library-test" && OS.GetEnvironment("GPG_TEST") == "1") { libraryTest = true; StartScreen = "menu"; }
+                else if (arg.StartsWith("--shot=")) _shot = arg[7..];
                 else if (arg.StartsWith("--frames=")) _frames = int.Parse(arg[9..]);
                 else if (arg.StartsWith("--screen=")) StartScreen = arg[9..];
                 else if (arg.StartsWith("--song=")) app.Songs.LoadSongFile(arg[7..]);
-                else if (arg.StartsWith("--mode=")) { Cfg.Set("mode", int.Parse(arg[7..]), false); app.Game.ModeBox.Select(int.Parse(arg[7..])); app.Game.ApplyOpts(); }
+                else if (arg.StartsWith("--mode=")) { Cfg.Set("mode", int.Parse(arg[7..]), false); app.Game.SelectMode(int.Parse(arg[7..])); app.Game.ApplyOpts(); }
                 else if (arg.StartsWith("--dlg=")) _dlg = arg[6..];
                 else if (arg.StartsWith("--measure=")) _measure = int.Parse(arg[10..]);
                 else if (arg.StartsWith("--event=")) _event = int.Parse(arg[8..]);
@@ -33,6 +44,12 @@ namespace GuitarProGamer
                 else if (arg == "--result") _result = true;
                 else if (arg.StartsWith("--simsong=")) _simSong = arg[10..];
                 else if (arg == "--simaudio") _simAudio = true;
+                else if (arg == "--timing-test" && OS.GetEnvironment("GPG_TEST") == "1")
+                {
+                    timingTest = _simAudio = _wait = true;
+                    StartScreen = "game";
+                    _simSong = "res://canciones/00_cuerdas_al_aire.gp5";
+                }
                 else if (arg == "--simwait") { _simAudio = true; _wait = true; }
                 else if (arg == "--sim") _sim = true;
                 else if (arg == "--autoplay") _auto = true;
@@ -48,7 +65,7 @@ namespace GuitarProGamer
                 Cfg.Set("latency_ms", 0.0, false); Cfg.Set("metronome", false, false); Cfg.Set("guide", false, false);
                 app.Game.Check("metronome").ButtonPressed = false; app.Game.Check("guide").ButtonPressed = false;
                 app.Songs.LoadSongFile(_simSong);
-                app.Game.ModeBox.Select(_wait ? 1 : 2); app.Game.ApplyOpts();
+                app.Game.SelectMode(_wait ? 1 : 2); app.Game.ApplyOpts();
                 app.Eng.SetProcess(false); app.Eng.Running = true;
                 app.Judge.ResetRun(); pl.SeekMeasure(1); pl.Play(false);
                 _simStarted = true; _last = SongPlayer.NowS();
@@ -58,7 +75,33 @@ namespace GuitarProGamer
             double now = SongPlayer.NowS();
             int n = (int)((now - _last) * 48000.0); _last = now;
             var tr = pl.Track;
-            if (_wait)
+            if (timingTest)
+            {
+                int count = app.Sess.Completed;
+                if ((pl.Holding && count < 3) || frame > 2000)
+                {
+                    GD.PushError($"Unexpected hold or timeout at target {count}");
+                    app.GetTree().Quit(1);
+                    return;
+                }
+                if (count == timingPlan.Length)
+                {
+                    var offsets = app.Sess.Results.OrderBy(pair => pair.Key).Select(pair => pair.Value.Dt).ToArray();
+                    bool ok = offsets.Zip(timingPlan).All(pair => pair.First.HasValue && Math.Abs(pair.First.Value - pair.Second * 1000) < 60);
+                    GD.Print($"[timing] {(ok ? "OK" : "FAIL")} offsets (ms): {string.Join(", ", offsets)}");
+                    app.GetTree().Quit(ok ? 0 : 1);
+                    return;
+                }
+                var target = pl.CurrentEvent();
+                if (target != null && pl.HasSync && target.Playable().Count > 0 &&
+                    (pl.Waiting ? now - pl.ArmedTime : (pl.Pos - target.Tick) / pl.SyncTps) >= timingPlan[count] &&
+                    _played.Add(pl.Ei))
+                {
+                    if (count == 3 && !pl.Holding) { GD.PushError("Missing target did not pause playback"); app.GetTree().Quit(1); return; }
+                    _tones.Add((target.Playable().Select(nt => Chords.MidiFreq(nt.Midi)).ToArray(), 0));
+                }
+            }
+            else if (_wait)
             {
                 // Learn mode: when the song waits for a note, the student plays it ~0.3 s later
                 if (pl.Waiting && pl.Ei != _waitIdx) { _waitIdx = pl.Ei; _waitSince = now; }
@@ -122,8 +165,176 @@ namespace GuitarProGamer
             foreach (var ch in n.GetChildren()) if (ch is Control cc && cc.Visible || ch is not Control) Dump(ch, depth + 1);
         }
 
+        // Exercise the real pause and result buttons without requiring audio hardware.
+        bool practiceTest;
+        void PracticeTest(int frame)
+        {
+            var p = app.Player;
+            void Require(bool ok, string step)
+            {
+                if (!ok) throw new InvalidOperationException(step);
+                GD.Print($"[practice] OK {step}");
+            }
+            switch (frame)
+            {
+                case 5:
+                    app.Game.SelectMode(1);
+                    app.Game.SetLoop(2, 3);
+                    app.Game.Restart();
+                    Require(p.Playing && p.HasLoop && p.Pos == p.Loop.a, "start at selected bar");
+                    app.Dialogs.OpenPause();
+                    Require(!p.Playing, "pause");
+                    break;
+                case 7:
+                    GuitarNav.Navigate(app.Dialogs.Pause, GuitarNav.Move.Enter);
+                    Require(p.Playing && !app.Dialogs.Pause.Visible, "resume using guitar command");
+                    p.SeekMeasure(3);
+                    app.Dialogs.OpenPause();
+                    break;
+                case 9:
+                    GuitarNav.Navigate(app.Dialogs.Pause, GuitarNav.Move.Next);
+                    GuitarNav.Navigate(app.Dialogs.Pause, GuitarNav.Move.Next);
+                    GuitarNav.Navigate(app.Dialogs.Pause, GuitarNav.Move.Enter);
+                    Require(p.Playing && p.Pos == p.Loop.a, "restart honors loop");
+                    if (!app.Song.HasAudio)
+                    {
+                        // Allow the bundled lesson to exercise the audio player without a recording.
+                        app.Song.AudioPath = ProjectSettings.GlobalizePath("user://practice-test.wav");
+                        using var silence = new AudioStreamWav { MixRate = 8000, Data = new byte[32000] };
+                        silence.SaveToWav(app.Song.AudioPath);
+                        app.Song.BeatTimes = new[] { 0.0, .5 };
+                    }
+                    app.Audio.UpdateBacking();
+                    Require(app.Audio.Backing.Playing, "learn plays backing between targets");
+                    p.Waiting = true;
+                    p.ArmedTime = SongPlayer.NowS();
+                    p.CheckDeadline(p.ArmedTime + .15, 0, 0);
+                    app.Audio.UpdateBacking();
+                    Require(app.Audio.Backing.Playing, "backing continues through learn grace period");
+                    p.CheckDeadline(p.ArmedTime + .25, 0, 0);
+                    app.Audio.UpdateBacking();
+                    Require(!app.Audio.Backing.Playing, "waiting silences backing");
+                    app.Game.Tick(frame);
+                    Require(app.Game.Immersive && !app.Game.PlayBtn.IsVisibleInTree() &&
+                        !app.Game.Timeline.IsVisibleInTree() && !app.Game.ChordPanelView.IsVisibleInTree(), "hide controls while awaiting a note");
+                    app.Game._Input(new InputEventMouseMotion { Relative = new Vector2(6, 1) });
+                    Require(app.Game.Immersive, "mouse motion keeps controls hidden");
+                    app._Input(new InputEventKey { Pressed = true, Keycode = Key.Space });
+                    app.Game.Tick(frame);
+                    Require(!p.Playing && app.Game.PlayBtn.IsVisibleInTree() && app.Game.Timeline.IsVisibleInTree(), "space restores controls");
+                    app._Input(new InputEventKey { Pressed = true, Keycode = Key.Pause });
+                    app.Game.Tick(frame);
+                    Require(p.Playing && p.Waiting && app.Game.Immersive, "pause key resumes the same target");
+                    int i = p.Ei;
+                    app.Game.Skip();
+                    Require(!p.Waiting && app.Sess.Results[i].Grade == "miss", "skip one target");
+                    app.Audio.UpdateBacking();
+                    Require(app.Audio.Backing.Playing &&
+                        Math.Abs(app.Audio.Backing.GetPlaybackPosition() - app.Song.AudioTimeAt(p.Pos)) < .1, "resume backing at target time");
+                    app.Game.ClearLoop();
+                    app.Game.SelectMode(2);
+                    p.Stop();
+                    app.Judge.ResetRun();
+                    app.Sess.Add(0, "perfect");
+                    app.Judge.FinalizePass();
+                    Require(app.Result.Visible, "show summary");
+                    break;
+                case 11:
+                    GuitarNav.Navigate(app.Result, GuitarNav.Move.Enter);
+                    Require(!app.Result.Visible && p.Playing && p.HasLoop && p.WaitMode, "practice the suggested range");
+                    app.GetTree().Quit();
+                    break;
+            }
+        }
+
+        bool libraryTest;
+        void LibraryTest(int frame)
+        {
+            void Require(bool ok, string step)
+            {
+                if (!ok) throw new InvalidOperationException(step);
+                GD.Print($"[library] OK {step}");
+            }
+            switch (frame)
+            {
+                case 6:
+                    app.Menu.GuitarMove(GuitarNav.Move.Enter);
+                    Require(app.Screen == "game" && app.Mode == 1 && app.Player.Playing && app.Song.Path.EndsWith("00_cuerdas_al_aire.gp5"), "first lesson");
+                    app.ShowScreen("menu");
+                    break;
+                case 9:
+                    app.Menu.GuitarMove(GuitarNav.Move.Enter);
+                    Require(app.Screen == "game" && app.Player.Playing, "resume");
+                    app.ShowScreen("menu");
+                    break;
+                case 12:
+                    app.Menu.GuitarMove(GuitarNav.Move.Next);
+                    app.Menu.GuitarMove(GuitarNav.Move.Enter);
+                    Require(app.Screen == "lib", "open library");
+                    break;
+                case 14:
+                    // Rebuild several times before Godot can run deferred scroll callbacks.
+                    var tabs = app.Lib.FindChildren("*", "Button", true, false).OfType<Button>().ToList();
+                    foreach (string key in new[] { "Recent", "Favorites", "Start here", "All" })
+                    {
+                        var tab = tabs.First(b => b.Text == I18n.T(key) && b.ButtonGroup != null);
+                        tab.ButtonPressed = true;
+                        tab.EmitSignal(Button.SignalName.Pressed);
+                    }
+                    break;
+                case 16:
+                    var list = app.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First();
+                    var first = list.GetSelected();
+                    Require(first != null && GodotObject.IsInstanceValid(first), "rapid tab changes keep a live selection");
+                    app.Lib.GuitarMove(GuitarNav.Move.Next);
+                    Require(list.GetSelected() != first, "change selection");
+                    app.Lib.GuitarMove(GuitarNav.Move.Prev);
+                    Require(list.GetSelected() == first, "previous song");
+                    var search = app.Lib.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().First(l => l.IsVisibleInTree());
+                    search.Text = "oda alegria";
+                    search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
+                    Require(app.Screen == "game" && app.Song.Path.EndsWith("01_oda_a_la_alegria.gp5"), "search and play without accents");
+                    app.GetTree().Quit();
+                    break;
+            }
+        }
+
+        bool audioCheck;
+        int _audioPass;
+        double _audioStop;
+
+        // A live hardware check. Report levels only, with the amp muted throughout.
+        void CheckAudio()
+        {
+            double now = Time.GetTicksMsec() / 1000.0;
+            if (_audioPass == 2)
+            {
+                if (now >= _audioStop) app.GetTree().Quit();
+                return;
+            }
+            if ((!app.Eng.Running || now - app.Eng.StartedAt < 2.4) && now < 12) return;
+            bool ok = app.Eng.Running && !app.Eng.Connecting && !app.Eng.WrongInput && app.Eng.AbsMaxIn > 0;
+            GD.Print($"[audio-test] pass={_audioPass+1} ok={ok} samples={app.Eng.FramesIn} peak={app.Eng.AbsMaxIn:F6}");
+            if (!ok) { app.GetTree().Quit(1); return; }
+            if (++_audioPass == 1) app.Audio.RestartAudio();
+            else { app.Audio.StopAudio(); _audioStop = now + .3; }
+        }
+
         public void Tick(int frame)
         {
+            if (audioCheck) { CheckAudio(); return; }
+            if (libraryTest)
+            {
+                try { LibraryTest(frame); }
+                catch (Exception ex) { GD.PushError(ex.ToString()); app.GetTree().Quit(1); }
+                return;
+            }
+            if (practiceTest)
+            {
+                try { PracticeTest(frame); }
+                catch (Exception ex) { GD.PushError(ex.ToString()); app.GetTree().Quit(1); }
+                return;
+            }
             if (frame == 4 && StartScreen == "edit") app.Editor.OpenCurrent("menu");
             if (StartScreen == "edit" && OS.GetCmdlineUserArgs().Contains("--editkeys"))
             {
@@ -148,7 +359,7 @@ namespace GuitarProGamer
                 w?.Open();
             }
             if (frame == 6 && OS.GetCmdlineUserArgs().Contains("--dump")) Dump(app.UiRoot, 0);
-            if (frame == 6 && _measure > 0 && app.Player.Track != null) app.Player.SeekMeasure(_measure);
+            if (frame == 6 && _measure > 0 && app.Player.Track != null) { app.Player.SeekMeasure(_measure); if (app.Menu.Visible) app.Menu.Refresh(); }
             if (frame == 7 && _event >= 0 && app.Player.Track != null) app.Player.SeekTick(app.Player.Track.Events[_event].Tick - _back);
             if (frame == 9 && _result)
             {

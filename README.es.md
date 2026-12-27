@@ -24,9 +24,21 @@ godot-mono --path .               # o abre el proyecto en el editor de Godot
 > `MSBuildEnableWorkloadResolver=false dotnet build` (la misma variable sirve al lanzar Rider / Godot).
 > `NuGet.config` apunta a los paquetes `Godot.NET.Sdk` sin conexión que trae el paquete `godot-mono`.
 
+## Menú y biblioteca
+
+El menú ofrece una primera lección de cuerdas al aire o permite retomar la última sesión.
+En la biblioteca, **Para empezar** muestra versiones sin acordes, hasta el traste 5 y con un máximo de 100 notas por minuto de media. Puedes buscar por canción o artista sin tildes y escribir «acdc» para encontrar «AC/DC».
+
+Elige **Mi nivel** para que el juego seleccione una versión. El desplegable **Auto** permite elegir otra pista y recuerda tu elección para esa canción y nivel. Los filtros y la dificultad se aplican a la versión que tocarás. Las estrellas indican tu progreso.
+
+La ficha muestra la afinación y los trastes o diagramas de acordes. En **Aprender**, el modo inicial, la canción espera a que toques cada nota. **Tocar** sigue el ritmo y puntúa. **Escuchar** reproduce la canción sin puntuar. El menú **•••** reúne la edición y la gestión del archivo.
+
+Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al archivo `.rsong` seleccionado.
+
 ## Controles
 
-* `Espacio` tocar / pausa · `Esc` menú de pausa · `Ctrl+F` buscar canciones.
+* `Espacio` o `Pausa` para tocar o pausar · `Esc` menú de pausa · `Ctrl+F` buscar canciones.
+* Al tocar se ocultan los controles. Pulsa una de esas teclas o haz clic para pausar y volver a verlos.
 * Arrastra arriba/abajo sobre el mástil para moverte por la canción · rueda = un pulso · `Ctrl` + rueda = separación de las notas.
 * Barra de compases (arriba): clic = saltar, arrastrar = elegir un bloque a repetir, doble clic = quitarlo.
 
@@ -48,3 +60,18 @@ La interfaz se construye en código (sin un `.tscn` por pantalla); `scenes/Main.
 ## Pruebas
 
 Ver los comandos en [README.md](README.md#tests). `GPG_TEST=1` usa ficheros `test_*.json` para no tocar tu progreso.
+
+## Practicar desde la pantalla de juego
+
+* **Aprender** deja tocar hasta 200 ms antes o después sin interrumpir el acompañamiento. Verás «Adelantado», «A tiempo» (±40 ms) o «Atrasado». Si falta la nota o el acorde, la canción espera hasta que aciertes o saltes el objetivo. Pulsa **H** para oírlo y **N** para saltarlo. El resumen distingue los objetivos completados, los que salieron a la primera y los omitidos.
+* **L** activa la repetición del compás actual o sale del bucle. Arrastra en la barra superior para repetir varios compases. **R** reinicia la canción o el bucle y **T** abre el afinador.
+* **Controles** despliega la pista, el selector de compás y las ayudas visuales. Si la canción incluye audio, puedes ajustar su volumen en los tres modos. Escuchar y Reto también permiten ajustar el metrónomo y la guía automática.
+* Los récords corresponden a **Reto** desde el inicio, con la pista original y al menos el 100 % de velocidad. Practicar también da XP. En resultados, elige un compás en el gráfico y pulsa **Practicar** para repetirlo en Aprender con un compás de contexto a cada lado cuando sea posible.
+* En Ajustes puedes activar **Usar la guitarra en pausa y resultados**. La primera cuerda retrocede, la sexta avanza y un rasgueo selecciona. Espera un segundo al abrir la pantalla.
+
+Prueba automatizada del recorrido de práctica con datos temporales en Linux.
+
+```bash
+XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --path . -- --practice-test
+XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 100 --path . -- --timing-test
+```

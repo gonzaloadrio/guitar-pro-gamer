@@ -20,7 +20,10 @@ namespace GuitarProGamer
 
     public class TrackStat
     {
-        public double Npm; public int ChordPct, Notes, MaxFret; public bool Adapted;
+        public double Npm; public List<int> Tuning = new();
+        public List<SEvent> Shapes = new();
+        public HashSet<string> ChordNames = new(StringComparer.OrdinalIgnoreCase);
+        public int ChordPct, Notes, MaxFret, FretMask; public bool Adapted;
         public double ChangesPm;      // chord changes per minute
         public double Hard;           // 0–1: how closed the chord shapes are (0 open chords · 0.5 power chords · 1 barre / wide stretch)
         public double Difficulty;
@@ -29,7 +32,7 @@ namespace GuitarProGamer
     /// <summary>What it takes to play a song: computed once per file in the background and kept in the catalog cache.</summary>
     public class SongStats
     {
-        public const int Ver = 2;
+        public const int Ver = 5;
         public List<int> Tuning = new();          // 6th → 1st string, capo applied; empty if there is no plain 6-string track
         public List<TrackStat> Tracks = new();    // same order as CatalogEntry.Tracks
         public List<string> Chords = new();       // most used chord names
@@ -67,7 +70,20 @@ namespace GuitarProGamer
 
         public JsonObject ToJson()
         {
-            var tr = new JsonArray(); foreach (var t in Tracks) tr.Add(new JsonArray(Math.Round(t.Npm, 1), t.ChordPct, t.Notes, t.MaxFret, t.Adapted, Math.Round(t.ChangesPm, 1), Math.Round(t.Hard, 2)));
+            var tr = new JsonArray();
+            foreach (var t in Tracks)
+            {
+                var shapes = new JsonArray();
+                foreach (var e in t.Shapes)
+                {
+                    var shape = new JsonArray(e.Chord);
+                    foreach (var n in e.Notes) shape.Add(new JsonArray(n.String, n.Fret, n.Finger));
+                    shapes.Add(shape);
+                }
+                tr.Add(new JsonArray(t.Npm, t.ChordPct, t.Notes, t.MaxFret, t.Adapted,
+                    Math.Round(t.ChangesPm, 1), Math.Round(t.Hard, 2),
+                    new JsonArray(t.Tuning.Select(m => (JsonNode)JsonValue.Create(m)).ToArray()), shapes, new JsonArray(t.ChordNames.Select(n => (JsonNode)JsonValue.Create(n)).ToArray()), t.FretMask));
+            }
             var tun = new JsonArray(); foreach (var m in Tuning) tun.Add(m);
             var ch = new JsonArray(); foreach (var c in Chords) ch.Add(c);
             return new JsonObject { ["v"] = Ver, ["tun"] = tun, ["ch"] = ch, ["nch"] = NChords, ["tr"] = tr };
@@ -82,7 +98,19 @@ namespace GuitarProGamer
                 foreach (var m in (JsonArray)j["tun"]) s.Tuning.Add((int)Cfg.Num(m));
                 foreach (var c in (JsonArray)j["ch"]) s.Chords.Add(c.ToString());
                 foreach (var t in (JsonArray)j["tr"])
-                    s.Tracks.Add(new TrackStat { Npm = Cfg.Num(t[0]), ChordPct = (int)Cfg.Num(t[1]), Notes = (int)Cfg.Num(t[2]), MaxFret = (int)Cfg.Num(t[3]), Adapted = t[4].GetValue<bool>(), ChangesPm = Cfg.Num(t[5]), Hard = Cfg.Num(t[6]) });
+                {
+                    var track = new TrackStat { Npm = Cfg.Num(t[0]), ChordPct = (int)Cfg.Num(t[1]), Notes = (int)Cfg.Num(t[2]), MaxFret = (int)Cfg.Num(t[3]), Adapted = t[4].GetValue<bool>(), ChangesPm = Cfg.Num(t[5]), Hard = Cfg.Num(t[6]), Tuning = t[7].AsArray().Select(m => (int)Cfg.Num(m)).ToList() };
+                    track.FretMask = (int)Cfg.Num(t[10]);
+                    foreach (var name in t[9].AsArray()) track.ChordNames.Add(name.ToString());
+                    foreach (var shape in t[8].AsArray())
+                    {
+                        var ev = new SEvent { Chord = shape[0].ToString() };
+                        foreach (var n in shape.AsArray().Skip(1))
+                            ev.Notes.Add(new SNote((int)Cfg.Num(n[0]), (int)Cfg.Num(n[1]), 0, NoteKind.Normal, (int)Cfg.Num(n[2])));
+                        track.Shapes.Add(ev);
+                    }
+                    s.Tracks.Add(track);
+                }
                 s.Derive();
                 return s;
             }
@@ -108,13 +136,16 @@ namespace GuitarProGamer
             var names = new Dictionary<string, int>();
             foreach (var t in song.Tracks)
             {
-                int notes = 0, chords = 0, maxFret = 0; int first = -1, last = -1;
+                var shapes = new List<SEvent>();
+                var chordsOnTrack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int notes = 0, chords = 0, maxFret = 0, fretMask = 0; int first = -1, last = -1;
                 int changes = 0; double hard = 0; string prevShape = "";
                 foreach (var e in t.Events)
                 {
                     int pc = 0, lo = 99, hi = 0, open = 0;
                     foreach (var n in e.Notes) if (n.Playable)
                     {
+                        if (n.Fret is >= 0 and <= 24) fretMask |= 1 << n.Fret;
                         pc++; maxFret = Math.Max(maxFret, n.Fret);
                         if (n.Fret == 0) open++; else { lo = Math.Min(lo, n.Fret); hi = Math.Max(hi, n.Fret); }
                     }
@@ -123,6 +154,9 @@ namespace GuitarProGamer
                     if (pc >= 2)
                     {
                         chords++;
+                        if (e.Chord != "") chordsOnTrack.Add(e.Chord);
+                        if (shapes.Count < 3 && e.Chord != "" && shapes.All(s => s.Chord != e.Chord))
+                            shapes.Add(new SEvent { Chord = e.Chord, Notes = e.Playable() });
                         string shape = string.Join(" ", e.Notes.Where(n => n.Playable).OrderBy(n => n.String).Select(n => $"{n.String}:{n.Fret}"));
                         if (prevShape != "" && shape != prevShape) changes++;
                         prevShape = shape;
@@ -135,7 +169,7 @@ namespace GuitarProGamer
                     if (!t.Adapted && pc >= 2 && e.Chord != "") names[e.Chord] = names.GetValueOrDefault(e.Chord) + 1;
                 }
                 double span = notes > 1 ? Sec(song, last) - Sec(song, first) : 0.0;
-                st.Tracks.Add(new TrackStat { ChangesPm = span > 5.0 ? changes / (span / 60.0) : 0.0, Hard = chords > 0 ? hard / chords : 0.0, Npm = span > 5.0 ? notes / (span / 60.0) : 0.0, ChordPct = notes > 0 ? (int)Math.Round(100.0 * chords / notes) : 0, Notes = notes, MaxFret = maxFret, Adapted = t.Adapted });
+                st.Tracks.Add(new TrackStat { FretMask = fretMask, ChordNames = chordsOnTrack, Shapes = shapes, Tuning = t.Adapted ? new() : t.Tuning.AsEnumerable().Reverse().Select(m => m - t.Capo).ToList(), ChangesPm = span > 5.0 ? changes / (span / 60.0) : 0.0, Hard = chords > 0 ? hard / chords : 0.0, Npm = span > 5.0 ? notes / (span / 60.0) : 0.0, ChordPct = chords > 0 ? Math.Max(1, (int)Math.Round(100.0 * chords / notes)) : 0, Notes = notes, MaxFret = maxFret, Adapted = t.Adapted });
                 if (st.Tuning.Count == 0 && t.Tuning.Count == 6 && !t.Adapted)
                     for (int k = 5; k >= 0; k--) st.Tuning.Add(t.Tuning[k] - t.Capo);
             }
@@ -247,7 +281,7 @@ namespace GuitarProGamer
             WriteCache(o);
             foreach (var e in o)
             {
-                e.Fold = Fold($"{e.Title} {e.Artist} {e.Album} {e.Year} {string.Join(" ", e.Tracks.Select(t => I18n.Data(t)))}");
+                e.Fold = LibraryTracks.SearchText($"{e.Title} {e.Artist} {e.Album} {e.Year} {string.Join(" ", e.Tracks.Select(t => I18n.Data(t)))}");
                 e.Best = BestOf(e.Key);
             }
             _last = o;

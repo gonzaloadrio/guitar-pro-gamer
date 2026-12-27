@@ -113,39 +113,45 @@ namespace GuitarProGamer
     public partial class TunerDialog : ModalWindow
     {
         static readonly (string name, int[] midis)[] Tunings = Chords.KnownTunings;
-        static readonly Dictionary<int, string> StringDesc = new()
-        {
-            [6] = "the thickest (low E)", [5] = "A, the second thickest", [4] = "D, in the middle", [3] = "G, the third string", [2] = "B, the second thinnest", [1] = "high E, the thinnest"
+        static readonly string[] StringPosition = {
+            "the thickest", "second from the thickest",
+            "third from the thickest", "third from the thinnest",
+            "second from the thinnest", "the thinnest"
         };
+        readonly OptionButton _tuning;
+        readonly TunerView _view;
+        readonly Label _count;
+        readonly Button _finish;
+        readonly List<Button> _btns = new();
+        List<int> _custom = new(), _notes;
+        TuningGuide _guide;
+        double _clock, _resumeAt, _quietSince = -1;
+        bool _pending, _discard, _keepAdvice;
 
-        OptionButton _tuning; TunerView _view; Label _head, _saved; readonly List<Button> _btns = new(); CheckBox _mute;
-        int _step, _ok, _cool, _hold; readonly HashSet<int> _done = new(); readonly List<double> _pitches = new();
-        public double TClock; bool _pending;
-
-        public TunerDialog(Main a) : base(a, I18n.T("Tuner"), new Vector2(620, 0))
+        public TunerDialog(Main a) : base(a, I18n.T("Guided tuner"), new Vector2(880, 0))
         {
-            _head = UiSkin.Lbl("", 17, UiSkin.Text);
-            Body.AddChild(_head);
-            _saved = UiSkin.Lbl("", 14, UiSkin.Dim); _saved.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            Body.AddChild(_saved);
-            _tuning = new OptionButton { FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(300, 36) };
+            _tuning = new OptionButton { CustomMinimumSize = new Vector2(300, 36) };
             _tuning.ItemSelected += _ => ResetTuner();
             FillTunings();
-            Body.AddChild(_tuning);
+            _count = UiSkin.Lbl("", 16, UiSkin.Cyan);
+            Body.AddChild(UiSkin.Row(UiSkin.Lbl(I18n.T("Tuning"), 15, UiSkin.Dim), _tuning, UiSkin.Spacer(), _count));
             var row = UiSkin.Row();
             for (int i = 0; i < 6; i++)
             {
                 int k = i;
-                var b = new Button { ToggleMode = true, CustomMinimumSize = new Vector2(88, 56), FocusMode = FocusModeEnum.None };
-                b.Pressed += () => SelectString(k);
+                var b = new Button { ToggleMode = true, CustomMinimumSize = new Vector2(0, 50), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                b.Pressed += () => { _guide.Select(k); RestartReading(); };
+                b.AddThemeFontSizeOverride("font_size", 17);
                 _btns.Add(b); row.AddChild(b);
             }
             Body.AddChild(row);
             _view = new TunerView(); Body.AddChild(_view);
-            _mute = new CheckBox { Text = I18n.T("Mute the amp while tuning"), ButtonPressed = Cfg.GetB("tuner_mute", true), FocusMode = FocusModeEnum.None };
-            _mute.Toggled += v => { Cfg.Set("tuner_mute", v); app.Eng.Muted = Visible && v; };
-            Body.AddChild(UiSkin.Row(_mute, UiSkin.Spacer(), UiSkin.Btn(I18n.T("Start over"), ResetTuner)));
-            VisibilityChanged += () => app.Eng.Muted = Visible && _mute.ButtonPressed;
+            var mute = new CheckBox { Text = I18n.T("Mute amp"), ButtonPressed = Cfg.GetB("tuner_mute", true) };
+            mute.Toggled += v => { Cfg.Set("tuner_mute", v); app.Eng.Muted = Visible && v; };
+            _finish = UiSkin.Btn(I18n.T("Done"), Close);
+            Body.AddChild(UiSkin.Row(mute, UiSkin.Spacer(), UiSkin.Btn(I18n.T("Audio input"), () => app.Dialogs.Settings.Open(), "gear"),
+                UiSkin.Btn(I18n.T("Start over"), ResetTuner), _finish));
+            VisibilityChanged += () => app.Eng.Muted = Visible && mute.ButtonPressed;
             ResetTuner();
         }
 
@@ -154,15 +160,8 @@ namespace GuitarProGamer
             int keep = _tuning.Selected;
             _tuning.Clear();
             foreach (var t in Tunings) _tuning.AddItem(Chords.TuningLabel(t.midis));
-            var st = SongTuning();
-            if (st.Count > 0 && !Tunings.Any(t => t.midis.SequenceEqual(st))) _tuning.AddItem(I18n.F("From the song: %s", Chords.TuningLabel(st)));
-            _tuning.Select(keep >= 0 ? Math.Clamp(keep, 0, _tuning.ItemCount - 1) : 0);
-        }
-
-        List<int> TuningMidis()
-        {
-            int i = _tuning.Selected;
-            return i < Tunings.Length ? Tunings[Math.Max(i, 0)].midis.ToList() : SongTuning();
+            if (_custom.Count == 6) _tuning.AddItem(I18n.F("From the song: %s", Chords.TuningLabel(_custom)));
+            _tuning.Select(Math.Clamp(keep, 0, _tuning.ItemCount - 1));
         }
 
         /// <summary>Tuning of the current track (from the 6th to the 1st string) or empty if it is not an unadapted 6-string guitar.</summary>
@@ -175,142 +174,122 @@ namespace GuitarProGamer
             return o;
         }
 
-        public void OpenTuner(bool songTuning = false)
+        public void OpenTuner(List<int> want)
         {
-            if (songTuning && _tuning.ItemCount > 0)
-            {
-                var st = SongTuning();
-                for (int i = 0; i < Tunings.Length; i++) if (Tunings[i].midis.SequenceEqual(st)) _tuning.Select(i);
-                if (_tuning.ItemCount > Tunings.Length && !Tunings.Any(t => t.midis.SequenceEqual(st))) _tuning.Select(_tuning.ItemCount - 1);
-            }
+            int index = Array.FindIndex(Tunings, t => t.midis.SequenceEqual(want));
+            _custom = index < 0 && want.Count == 6 ? want.ToList() : new();
+            FillTunings();
+            _tuning.Select(_custom.Count == 6 ? Tunings.Length : Math.Max(0, index));
             ResetTuner();
             Open();
         }
 
-        List<(string name, int oct, double freq)> Tun() => TuningMidis().Select(m => (Chords.NoteName(m), (int)Math.Floor(m / 12.0) - 1, Chords.MidiFreq(m))).ToList();
+        public void OpenTuner(bool songTuning = false) => OpenTuner(songTuning ? SongTuning() : new List<int>());
 
-        void ResetTuner() { _step = 0; _done.Clear(); _ok = 0; _cool = 0; _pitches.Clear(); _hold = 0; _pending = false; RefreshUi(); Show(null, ""); }
-
-        void SelectString(int i) { _step = i; _ok = 0; _cool = 0; _done.Remove(i); _pitches.Clear(); _hold = 0; RefreshUi(); Show(null, ""); }
-
-        /// <summary>Shows the tuning stored in the cache (set when the 6 strings were tuned) and whether it matches the song.</summary>
-        void RefreshSaved()
+        void ResetTuner()
         {
-            var g = app.Audio.GuitarTuning();
-            string t = I18n.F("Your guitar is tuned: %s", Chords.TuningLabel(g));
-            var st = SongTuning();
-            if (st.Count > 0)
-                t += "\n" + (st.SequenceEqual(g) ? I18n.T("✔ It matches the current song.")
-                                                   : I18n.F("✖ The current song uses %s.", Chords.TuningLabel(st)));
-            _saved.Text = t;
-            _saved.AddThemeColorOverride("font_color", st.Count > 0 && st.SequenceEqual(g) ? UiSkin.Green : UiSkin.Dim);
+            _notes = _tuning.Selected == Tunings.Length ? _custom : Tunings[_tuning.Selected].midis.ToList();
+            _guide = new TuningGuide(_notes);
+            RestartReading();
         }
 
-        void RefreshUi()
+        void RestartReading()
         {
-            RefreshSaved();
-            var tun = Tun();
-            if (tun.Count < 6) return;
+            _discard = _pending;
+            _quietSince = -1;
+            _resumeAt = 0;
+            int count = _guide.Count;
+            _finish.Visible = count == 6;
+            _count.Text = I18n.F("%d of 6 in tune", count);
             for (int i = 0; i < 6; i++)
             {
-                _btns[i].SetPressedNoSignal(i == _step);
-                _btns[i].Text = I18n.F("%sString %d\n%s%d", _done.Contains(i) ? "✔ " : "", 6 - i, tun[i].name, tun[i].oct);
+                var b = _btns[i];
+                bool selected = i == _guide.Step && count < 6;
+                b.SetPressedNoSignal(selected);
+                b.Text = (_guide.Done[i] ? "✓ " : "") + $"{6-i}  ·  {Chords.NoteName(_notes[i])}";
+                b.TooltipText = I18n.T(StringPosition[i]);
+                b.AddThemeColorOverride("font_color", _guide.Done[i] ? UiSkin.Green : UiSkin.Text);
+                b.AddThemeStyleboxOverride("pressed", UiSkin.Box(UiSkin.Accent, UiSkin.Cyan, 10));
+                b.AddThemeColorOverride("font_pressed_color", UiSkin.Bg2);
             }
+            _view.SetScene(_guide.Done, _guide.Step);
+            Present();
         }
 
-        void Show(double? cents, string msg, bool ok = false, double hz = 0, double targetHz = 0)
+        void Present(bool quiet = false, int confirmed = 0)
         {
-            if (_done.Count == 6)
+            int i = _guide.Step, n = 6 - i;
+            string title = I18n.F("String %d · %s", n, I18n.T(StringPosition[i]));
+            string target = I18n.F("Target · %s", Chords.NoteName(_notes[i]));
+            void Say(string action, string help, Color color, double? cents = null) =>
+                _view.SetState(title, target, action, help, color, cents, _guide.Progress);
+            if (_guide.Count == 6)
             {
-                _head.Text = I18n.T("Guitar in tune! You can play now.");
-                _view.SetState("✔", null, I18n.T("All 6 strings are in tune. To check one again, press it above."), true);
-                return;
+                title = Chords.TuningShort(_notes);
+                target = "6 / 6";
+                Say(I18n.T("Ready to play!"), I18n.T("All six strings are in tune. Select any string to check it again."), UiSkin.Green);
             }
-            var tun = Tun();
-            if (tun.Count < 6) return;
-            int n = 6 - _step;
-            _head.Text = I18n.F("Play string %d open: %s", n, I18n.T(StringDesc[n]));
-            _view.SetState($"{tun[_step].name}{tun[_step].oct}", cents, msg != "" ? msg : I18n.T("Waiting for you to play the string…"), ok, hz > 0 ? I18n.F("Heard %.1f Hz · target %.1f Hz", hz, targetHz) : "");
+            else if (confirmed > 0)
+                Say(I18n.F("String %d is in tune", confirmed), I18n.F("Stop it with your hand. Next, play string %d.", n), UiSkin.Green);
+            else if (!app.Eng.Running)
+                Say(I18n.T("Audio is off"), I18n.T("Open Audio input and restart audio. Check your cable or microphone."), UiSkin.Gold);
+            else if (_guide.Cents is not double c)
+                Say(I18n.T("Pluck this string"), quiet
+                    ? I18n.T("No clear note yet. Play just this string without pressing a fret. If nothing moves, check Audio input.")
+                    : I18n.T("Play it once without pressing any fret. Let it ring and keep the other strings quiet."), UiSkin.Accent);
+            else if (Math.Abs(c) > TuningGuide.AdjustmentLimit)
+                Say(_guide.Other >= 0 ? I18n.F("Sounds like string %d", 6 - _guide.Other) : I18n.T("Check the string"),
+                    I18n.F("Do not turn the peg yet. Mute all strings, then play only string %d without pressing a fret.", n), UiSkin.Gold);
+            else if (Math.Abs(c) <= TuningGuide.Tolerance)
+                Say(I18n.T("Let it ring"), I18n.T("Keep the peg still until the bar fills."), UiSkin.Green, c);
+            else
+                Say(c < 0 ? I18n.T("Tighten a little") : I18n.T("Loosen a little"),
+                    I18n.T("Follow the string to its peg. Turn it a tiny bit and play again. If the marker moves away from the center, turn the other way."), UiSkin.Gold, c);
         }
 
         public override void Tick(double now, int frame)
         {
-            if (!Visible || !app.Eng.Running || now - TClock <= 0.06) return;
-            TClock = now;
-            Update();
-        }
-
-        void Update()
-        {
-            if (_done.Count == 6) return;
-            if (_cool > 0)
+            if (now - _clock < 0.06 || now < _resumeAt || _guide.Count == 6) return;
+            _clock = now;
+            if (!app.Eng.Running || app.Dialogs.Settings.Visible)
             {
-                _cool--; _pitches.Clear(); _hold = 0;
-                Show(null, I18n.F("Well done! Now play string %d whenever you like.", 6 - _step));
+                _discard = _pending;
+                _guide.Clear();
+                _quietSince = -1;
+                Present();
                 return;
             }
-            if (!_pending)
+            if (_pending)
             {
-                app.Ana.Submit(new AnalysisJob { Id = "tuner", Kind = "pitch", X = app.Eng.Snapshot("in", 4096), Fs = app.Eng.MixRate(), Gate = app.Judge.GateAn() * 0.5 });
-                _pending = true; return;
-            }
-            var r = app.Ana.Take("tuner");
-            if (r == null) return;
-            _pending = false;
-            double f = r.F;
-            if (f > 0.0) { _pitches.Add(f); if (_pitches.Count > 5) _pitches.RemoveAt(0); _hold = 12; }
-            else if (_hold > 0) _hold--;
-            else _pitches.Clear();
-            if (_pitches.Count == 0) { _ok = 0; Show(null, ""); return; }
-            var srt = _pitches.OrderBy(x => x).ToList();
-            f = srt[srt.Count / 2];
-            var tun = Tun();
-            double target = tun[_step].freq;
-            int k = (int)Math.Round(Math.Log(target / f) / Math.Log(2.0));
-            double f2 = Math.Abs(k) <= 1 ? f * Math.Pow(2.0, k) : f;
-            double cents = 1200.0 * Math.Log(f2 / target) / Math.Log(2.0);
-            int n = 6 - _step;
-            string nm = $"{tun[_step].name}{tun[_step].oct}";
-            if (Math.Abs(cents) > 300.0)
-            {
-                _ok = 0;
-                int bestJ = 0; double bestC = 1e9;
-                for (int j = 0; j < 6; j++)
+                var r = app.Ana.Take("tuner");
+                if (r == null) return;
+                _pending = false;
+                if (!_discard)
                 {
-                    double cj = Math.Abs(1200.0 * Math.Log(f / tun[j].freq) / Math.Log(2.0));
-                    if (cj < bestC) { bestC = cj; bestJ = j; }
-                }
-                string msg = I18n.F("That sounds far from the note. Play string %d (%s).", n, nm);
-                if (bestJ != _step && bestC < 120.0) msg = I18n.F("That sounds like string %d. Play string %d (%s).", 6 - bestJ, n, nm);
-                Show(null, msg); return;
-            }
-            bool ok = Math.Abs(cents) <= 7.0;
-            string msg2;
-            if (ok)
-            {
-                _ok++;
-                msg2 = I18n.T("In tune! Hold the note for a moment…");
-                if (_ok >= 8)
-                {
-                    _done.Add(_step); _ok = 0; _pitches.Clear(); _hold = 0; _cool = 20;
-                    var pend = Enumerable.Range(0, 6).Where(i => !_done.Contains(i)).ToList();
-                    if (pend.Count > 0)
+                    int current = 6 - _guide.Step;
+                    bool adjusting = _guide.Cents is double previous && Math.Abs(previous) > TuningGuide.Tolerance;
+                    if (_guide.Read(r.F, now))
                     {
-                        int nxt = pend[0];
-                        foreach (int i in pend) if (i > _step) { nxt = i; break; }
-                        _step = nxt;
+                        if (_guide.Count == 6) { Cfg.SetList("guitar_tuning", _notes); app.Audio.UpdateWarn(); }
+                        RestartReading();
+                        Present(confirmed: current);
+                        _resumeAt = now + 1.1;
+                        return;
                     }
-                    if (_done.Count == 6) { Cfg.SetList("guitar_tuning", TuningMidis()); app.Audio.UpdateWarn(); }
-                    RefreshUi(); Show(null, ""); return;
+                    if (r.F > 0) _quietSince = -1;
+                    else if (_quietSince < 0)
+                    {
+                        _quietSince = now;
+                        // Leave time to read the last adjustment. Never hold a positive reading.
+                        _keepAdvice = adjusting;
+                    }
+                    if (!_keepAdvice || _quietSince < 0 || now - _quietSince > 1.5)
+                        Present(_quietSince >= 0 && now - _quietSince > 5);
                 }
             }
-            else
-            {
-                _ok = Math.Max(0, _ok - 3);   // one stray reading (pluck attack, noise) must not restart the count
-                msg2 = cents < 0 ? I18n.F("It is %.0f cents flat ♭. RAISE the pitch: tighten the string with the tuning peg.", Math.Abs(cents))
-                                 : I18n.F("It is %.0f cents sharp ♯. LOWER the pitch: loosen the string with the tuning peg.", Math.Abs(cents));
-            }
-            Show(cents, msg2, ok, f2, target);
+            _discard = false;
+            app.Ana.Submit(new AnalysisJob { Id = "tuner", Kind = "pitch", X = app.Eng.Snapshot("in", 4096), Fs = app.Eng.MixRate(), Gate = app.Judge.GateAn() * 0.5 });
+            _pending = true;
         }
     }
 

@@ -146,7 +146,7 @@ namespace GuitarProGamer
             return new Spectrum { Mag = mag, Df = (fs / 2.0) / n };
         }
 
-        static (bool ok, double peak, double med) Band(Spectrum sp, double f)
+        public static (bool ok, double peak, double med) Band(Spectrum sp, double f)
         {
             var mag = sp.Mag; double df = sp.Df;
             double half = Math.Max(f * 0.0146, 6.0);

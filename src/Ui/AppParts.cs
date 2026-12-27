@@ -13,7 +13,7 @@ namespace GuitarProGamer
         readonly Main app;
         public AudioStreamPlayer Backing;
         readonly Dictionary<string, AudioStream> _streams = new();
-        public double RestartT, WatchT; public int WatchTries; public string WarnAudio = "", WarnErr = "";
+        public double RestartT; double WatchT; int WatchTries, _startId; public string WarnAudio = "", WarnErr = "";
 
         public AudioControl(Main a) { app = a; }
 
@@ -50,7 +50,8 @@ namespace GuitarProGamer
             var p = app.Player;
             bool has = app.Song != null && app.Song.HasAudio;
             if (app.Game.BackingCol != null && app.Game.BackingCol.Visible != has) app.Game.BackingCol.Visible = has;
-            bool want = has && p.Playing && !p.Waiting && !p.WaitMode && p.Pi >= p.Pre.Count && p.Track != null && (Cfg.GetB("backing_on", true) || app.Screen == "edit");
+            // Learn advances between targets. On release, restart from the exact song tick.
+            bool want = has && p.Playing && !p.Holding && p.Pi >= p.Pre.Count && p.Track != null && (Cfg.GetB("backing_on", true) || app.Screen == "edit");
             if (!want) { if (Backing.Playing) Backing.Stop(); return; }
             double t = app.Song.AudioTimeAt(p.Pos);
             var st = BackingStream();
@@ -62,8 +63,11 @@ namespace GuitarProGamer
             else if (Math.Abs(Backing.GetPlaybackPosition() - t) > 0.15) Backing.Seek((float)t);
         }
 
-        public void StartAudio()
+        public void StartAudio(bool retry = false)
         {
+            _startId++;
+            if (!retry) WatchTries = 0;
+            WatchT = Time.GetTicksMsec() / 1000.0 + 1.5;
             string din = app.Dialogs.Settings.InBox.ItemCount > 0 ? app.Dialogs.Settings.InBox.GetItemText(app.Dialogs.Settings.InBox.Selected) : "";
             string dout = app.Dialogs.Settings.OutBox.ItemCount > 0 ? app.Dialogs.Settings.OutBox.GetItemText(app.Dialogs.Settings.OutBox.Selected) : "";
             string err = app.Eng.Start(din, dout);
@@ -76,7 +80,9 @@ namespace GuitarProGamer
         /// <summary>If after starting, the input is exactly digital silence (0.0), it is dead: it restarts itself, up to 3 times.</summary>
         public async void Watchdog(double now)
         {
-            if (WatchT <= 0.0 || now < WatchT || !app.Eng.Running) return;
+            if (WatchT <= 0.0 || !app.Eng.Running) return;
+            if (app.Eng.Connecting) { WatchT = now + 1.5; return; }
+            if (now < WatchT) return;
             bool dead = app.Eng.AbsMaxIn == 0.0;
             GD.Print($"[audio] check: samples={app.Eng.FramesIn} peak={app.Eng.AbsMaxIn:F6} -> {(dead ? "DEAD INPUT" : "input alive")} (attempt {WatchTries})");
             if (!dead || WatchTries >= 3)
@@ -87,13 +93,21 @@ namespace GuitarProGamer
             WatchTries++; WatchT = 0.0;
             GD.Print($"[audio] automatic restart #{WatchTries}");
             app.Eng.Stop();
+            await ReopenAfterStop(true);
+        }
+
+        // Godot releases the previous microphone playback on the audio thread.
+        // Opening a replacement in the same frame can leave it without a stream.
+        async System.Threading.Tasks.Task ReopenAfterStop(bool retry)
+        {
+            int attempt = _startId;
             await app.ToSignal(app.GetTree().CreateTimer(0.4), SceneTreeTimer.SignalName.Timeout);
-            StartAudio();
-            WatchT = Time.GetTicksMsec() / 1000.0 + 1.5;
+            if (attempt == _startId && GodotObject.IsInstanceValid(app) && app.IsInsideTree()) StartAudio(retry);
         }
 
         public void StopAudio()
         {
+            _startId++; WatchT = 0;
             app.Player.Pause(); app.Eng.Stop();
             app.Game.PowerBtn.SetPressedNoSignal(false);
             WarnAudio = I18n.T("The amp is off. Press the power button to turn it on.");
@@ -102,13 +116,15 @@ namespace GuitarProGamer
 
         public void RequestRestart() => RestartT = Time.GetTicksMsec() / 1000.0 + 0.3;
 
-        public void RestartAudio()
+        public async void RestartAudio()
         {
+            RestartT = 0;
             var s = app.Dialogs.Settings;
             if (s.InBox.ItemCount > 0) Cfg.Set("in_dev", s.InBox.GetItemText(s.InBox.Selected), false);
             if (s.OutBox.ItemCount > 0) Cfg.Set("out_dev", s.OutBox.GetItemText(s.OutBox.Selected), false);
             Cfg.SaveSettings();
-            StopAudio(); StartAudio();
+            StopAudio();
+            await ReopenAfterStop(false);
         }
 
         public void UpdateWarn()
@@ -118,10 +134,7 @@ namespace GuitarProGamer
             if (WarnAudio != "") texts.Add(WarnAudio);
             string tun = TuningWarning();
             if (tun != "") texts.Add(tun);
-            var st = app.Dialogs.Tuner.SongTuning();
-            bool ok = tun == "" && st.Count > 0 && Cfg.GetIntList("guitar_tuning").Count == 6;
-            if (ok && texts.Count == 0) texts.Add(I18n.F("✔ Tuning OK: %s", Chords.TuningLabel(st)));
-            app.Game.SetWarning(texts, tun != "" ? I18n.T("Go to the tuner (the song's tuning)") : "", () => app.Dialogs.Tuner.OpenTuner(true), ok && texts.Count == 1);
+            app.Game.SetWarning(texts, tun != "" ? I18n.T("Go to the tuner (the song's tuning)") : "", () => app.Dialogs.Tuner.OpenTuner(true), false);
         }
 
         public List<int> GuitarTuning()
@@ -269,7 +282,10 @@ namespace GuitarProGamer
             if (keep >= 0.0) app.Player.SeekTick(keep);
             int n = app.Shown.Measures.Count;
             app.Game.MeasSpin.MaxValue = n;
-            app.ProgressKey = $"{SongCatalog.KeyFor(app.Song.Path)}#{idx}";
+            string keyForProgress = $"{SongCatalog.KeyFor(app.Song.Path)}#{idx}";
+            if (app.ProgressKey != keyForProgress && app.ProgressKey != "")
+                Cfg.Set("loop_on", false, false);
+            app.ProgressKey = keyForProgress;
             app.Game.Timeline.ProgressKey = app.ProgressKey;
             app.Game.ApplyOpts();
             app.Judge.ResetRun();

@@ -17,7 +17,7 @@ namespace GuitarProGamer
         public CanvasLayer UiLayer; public Control UiRoot; public Theme Theme;
         public string Screen = "menu";
         int _frame; double _saveT;
-        DebugHooks _dbg;
+        DebugHooks _dbg; GuitarNav _nav; Control _navSurface;
 
         public int Mode => Game?.SelectedMode ?? 0;
         public double SpeedPct { get => Game.SpeedSlider.Value; set => Game.SpeedSlider.Value = value; }
@@ -49,19 +49,27 @@ namespace GuitarProGamer
             UiLayer = new CanvasLayer { Layer = 10 }; AddChild(UiLayer);
             UiRoot = new Control { Theme = Theme, MouseFilter = Control.MouseFilterEnum.Ignore }; UiRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             UiLayer.AddChild(UiRoot);
-            Menu = new MenuView(); Menu.Action += MenuAction; UiRoot.AddChild(Menu);
+            Menu = new MenuView(this); Menu.Action += MenuAction; UiRoot.AddChild(Menu);
             Lib = new LibraryView(Modes) { Visible = false };
             Lib.ExtraPaths = () => Songs.Library.Select(e => e.Path);
             Lib.BackPressed += () => ShowScreen("menu");
             Lib.OpenConverter += () => Dialogs.Conv.Open();
             Lib.ManageLibrary += () => Dialogs.Manager.Open();
             Lib.PlaySong += PlayFromLibrary;
+            Lib.TunerRequested += t => Dialogs.Tuner.OpenTuner(t);
             Lib.SongDeleted += Songs.OnSongDeleted;
             UiRoot.AddChild(Lib);
             Game.Visible = false; UiRoot.AddChild(Game);
             Game.BuildUi();
             Result = new ResultView();
             Result.Retry += () => { Result.Hide(); Player.Stop(); Judge.ResetRun(); if (!Eng.Running) Audio.StartAudio(); Player.Play(true); };
+            Result.Review += (a, b) =>
+            {
+                Result.Hide();
+                Game.SelectMode(1);
+                Game.SetLoop(a, b);
+                Game.Restart();
+            };
             Result.ChooseSong += () => ShowScreen("lib");
             Result.GoMenu += () => ShowScreen("menu");
             UiRoot.AddChild(Result);
@@ -82,21 +90,16 @@ namespace GuitarProGamer
             Game.ApplyOpts(); Game.UpdateHud();
             Audio.WarnAudio = I18n.T("Starting audio…"); Audio.UpdateWarn();
             Game.PowerBtn.SetPressedNoSignal(false);
+            _nav = new GuitarNav(this);
+            _nav.Moved += m =>
+            {
+                if (_navSurface == Menu) Menu.GuitarMove(m);
+                else if (_navSurface == Lib) Lib.GuitarMove(m);
+                else if (_navSurface != null) GuitarNav.Navigate(_navSurface, m);
+            };
             _dbg = new DebugHooks(this);
             ShowScreen(_dbg.StartScreen ?? "menu");
-            StartAudioSequence();
-        }
-
-        // The audio server opens its own input at startup; the first opening can come out dead, so it is closed and reopened once.
-        async void StartAudioSequence()
-        {
-            GD.Print("[audio] startup: open, close and reopen the input");
             Audio.StartAudio();
-            await ToSignal(GetTree().CreateTimer(0.25), SceneTreeTimer.SignalName.Timeout);
-            Eng.Stop();
-            await ToSignal(GetTree().CreateTimer(0.15), SceneTreeTimer.SignalName.Timeout);
-            Audio.StartAudio();
-            Audio.WatchT = Time.GetTicksMsec() / 1000.0 + 1.5; Audio.WatchTries = 0;
         }
 
         public bool IsFullscreen => DisplayServer.WindowGetMode() is DisplayServer.WindowMode.Fullscreen or DisplayServer.WindowMode.ExclusiveFullscreen;
@@ -122,7 +125,7 @@ namespace GuitarProGamer
             Lib.Visible = name == "lib";
             Editor.Visible = name == "edit";
             if (name != "game") Game.SetImmersive(false);
-            if (name == "menu") Menu.Refresh(Song?.Title ?? "");
+            if (name == "menu") Menu.Refresh();
             if (name == "game") Game.UpdateHud();
         }
 
@@ -130,7 +133,8 @@ namespace GuitarProGamer
         {
             switch (act)
             {
-                case "continue": ShowScreen("game"); break;
+                case "continue": ShowScreen("game"); Game.TogglePlay(); break;
+                case "lesson": PlayFromLibrary("res://canciones/00_cuerdas_al_aire.gp5", 1); break;
                 case "library": ShowScreen("lib"); break;
                 case "tuner": Dialogs.Tuner.OpenTuner(); break;
                 case "trainer": Dialogs.Trainer.Open(); break;
@@ -142,19 +146,21 @@ namespace GuitarProGamer
             }
         }
 
-        public void PlayFromLibrary(string path, int mode)
+        public void PlayFromLibrary(string path, int mode, int track = -1)
         {
             if (Songs.LoadSongFile(path) != "") return;
-            Game.ModeBox.Select(mode);
+            Game.SelectMode(mode);
             Cfg.Set("mode", mode);
+            if (track >= 0 && track < Game.TrackBox.ItemCount && track != Game.TrackBox.Selected) { Game.TrackBox.Select(track); Songs.OnTrack(-1.0); }
+            Game.SpeedSlider.Value = Cfg.GetD("speed", 100);       // mode, speed and count-in are chosen on the song card
             Game.ApplyOpts();
             ShowScreen("game");
             Dialogs.Search.Close();
-            // the song starts from the top with a 3-2-1 count-in
-            Player.Stop();
-            Judge.ResetRun();
-            if (!Eng.Running) Audio.StartAudio();
-            Player.Play(true);
+            var rec = Cfg.GetStrList("recent_songs"); string rk = SongCatalog.KeyFor(path);
+            rec.Remove(rk); rec.Insert(0, rk); if (rec.Count > 40) rec.RemoveRange(40, rec.Count - 40);
+            Cfg.SetList("recent_songs", rec);
+            if (Player.HasLoop) Game.ClearLoop();
+            Game.Restart();
         }
 
         public void ShowResult(RunSummary s) => Result.ShowSummary(s);
@@ -168,7 +174,21 @@ namespace GuitarProGamer
                 GetViewport().SetInputAsHandled();
                 return;
             }
-            if (k.Keycode == Key.F && k.CtrlPressed && Screen == "game") { Dialogs.OpenSearch(); GetViewport().SetInputAsHandled(); return; }
+            if (Result.Visible && k.Keycode != Key.Escape) return;
+            if (Screen == "game" && !Dialogs.AnyOpen && GetViewport().GuiGetFocusOwner() is not LineEdit && !k.CtrlPressed && !k.AltPressed)
+            {
+                Action shortcut = k.Keycode switch
+                {
+                    Key.H => Game.Hear, Key.N => Game.Skip, Key.L => Game.ToggleLoop,
+                    Key.R => Game.Restart, Key.T => () => Dialogs.Tuner.OpenTuner(true), _ => null
+                };
+                if (shortcut != null) { shortcut(); GetViewport().SetInputAsHandled(); return; }
+            }
+            if (k.Keycode == Key.F && k.CtrlPressed && Screen == "lib" && !Dialogs.AnyOpen)
+            {
+                Lib.FocusSearch(); GetViewport().SetInputAsHandled(); return;
+            }
+            if (k.Keycode == Key.F && k.CtrlPressed && Screen == "game" && !Dialogs.AnyOpen) { Dialogs.OpenSearch(); GetViewport().SetInputAsHandled(); return; }
             if (k.Keycode == Key.Escape)
             {
                 if (Result.Visible) Result.Hide();
@@ -179,7 +199,7 @@ namespace GuitarProGamer
                 GetViewport().SetInputAsHandled();
                 return;
             }
-            if (k.Keycode == Key.Space && Screen == "game" && !Dialogs.AnyOpen)
+            if ((k.Keycode == Key.Space || k.Keycode == Key.Pause) && Screen == "game" && !Dialogs.AnyOpen)
             {
                 var f = GetViewport().GuiGetFocusOwner();
                 if (f is LineEdit || f is TextEdit) return;
@@ -193,19 +213,27 @@ namespace GuitarProGamer
             _frame++;
             double now = SongPlayer.NowS();
             Player.Update();
-            Audio.UpdateBacking();
             if (Audio.RestartT > 0.0 && Time.GetTicksMsec() / 1000.0 > Audio.RestartT) { Audio.RestartT = 0.0; Audio.RestartAudio(); }
             if (Eng.Running && Player.Playing && Screen == "game")
             {
                 if (Mode == 1) Judge.CheckWait();
                 else if (Mode == 2) Judge.CheckReto();
             }
-            if (Eng.Running && !Player.Playing && Screen == "game" && Player.Track != null && !Dialogs.AnyOpen) Judge.CheckFree();
+            if (Player.Playing && Player.Waiting) Judge.CheckLearnDeadline();
+            Audio.UpdateBacking();
+            if (Eng.Running && !Player.Playing && !Result.Visible && Screen == "game" && Player.Track != null && !Dialogs.AnyOpen) Judge.CheckFree();
             else if (Judge.FreeJobs.Count > 0) Judge.FreeJobs = new();
             if (Screen == "game") Game.Tick(_frame);
+            Control surface = Screen == "menu" && !Dialogs.AnyOpen && Cfg.GetB("guitar_nav", true) ? Menu : null;
+            if (Screen == "lib" && !Dialogs.AnyOpen && Cfg.GetB("guitar_nav", true))
+                surface = Lib;
+            if (Screen == "game" && !Dialogs.Tuner.Visible && Cfg.GetB("practice_nav", false))
+                surface = Dialogs.Pause.Visible ? Dialogs.Pause : Result.Visible ? Result : null;
+            if (surface != _navSurface) { _navSurface = surface; _nav.Arm(now); }
+            if (surface != null) _nav.Update(now);
             foreach (var d in Dialogs.All) if (d.Visible) d.Tick(now, _frame);
             if (now - _saveT > 15.0) { _saveT = now; Songs.SaveState(); Cfg.SaveProgress(); }
-            Audio.Watchdog(Time.GetTicksMsec() / 1000.0);
+            if (!_dbg.SimulatingInput) Audio.Watchdog(Time.GetTicksMsec() / 1000.0);
             _dbg.Tick(_frame);
         }
 

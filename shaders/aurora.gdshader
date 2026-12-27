@@ -1,30 +1,34 @@
 shader_type canvas_item;
-// Animated neon aurora used as the background of the menus.
-uniform vec4 color_a : source_color = vec4(0.05, 0.85, 0.95, 1.0);
-uniform vec4 color_b : source_color = vec4(0.65, 0.2, 1.0, 1.0);
-uniform vec4 base : source_color = vec4(0.03, 0.04, 0.09, 1.0);
+// Dusk over the same mountain range as the note highway.
 uniform float energy = 0.5;
-
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-	vec2 i = floor(p), f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-}
-float fbm(vec2 p) {
-	float v = 0.0, a = 0.5;
-	for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.02; a *= 0.5; }
-	return v;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+float ridge(float x, float seed) {
+    float a = 0.0;
+    for (int i=0; i<6; i++) {
+        a += mix(hash(vec2(floor(x),seed)), hash(vec2(floor(x)+1.0,seed)), fract(x)) * exp2(-float(i));
+        x *= 2.15;
+    }
+    return a;
 }
 void fragment() {
-	vec2 uv = UV;
-	float t = TIME * 0.05;
-	vec2 q = vec2(fbm(uv * 3.0 + t), fbm(uv * 3.0 - t + 5.2));
-	float n = fbm(uv * 2.5 + 2.0 * q + vec2(t, -t));
-	float ribbon = smoothstep(0.35, 0.8, n) * (1.0 - uv.y * 0.6);
-	vec3 col = base.rgb;
-	col += mix(color_a.rgb, color_b.rgb, q.x) * ribbon * (0.35 + energy * 0.6);
-	col += color_b.rgb * pow(max(0.0, 1.0 - length(uv - vec2(0.5, 1.05)) * 1.3), 3.0) * 0.35;
-	float vig = smoothstep(1.25, 0.25, length(uv - 0.5));
-	COLOR = vec4(col * (0.55 + 0.45 * vig), 1.0);
+    vec2 p = UV - vec2(0.742,0.43);
+    p.x *= SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x;
+    float d = length(p);
+    vec3 base = vec3(0.018,0.036,0.077);
+    vec3 sky = base + vec3(0.055,0.21,0.41)*exp(-2.2*d);
+    sky += vec3(0.0,0.56,0.56)*exp(-4.2*d);
+    vec2 g = UV * vec2(170.0,105.0);
+    float stars = step(0.974,hash(floor(g))) * (1.0-smoothstep(0.0,0.19,length(fract(g)-0.5)));
+    sky += vec3(0.65,0.83,0.96) * stars * (0.8 + 0.2*sin(TIME + g.x));
+    float sun = 1.0-smoothstep(0.221,0.223,d);
+    float bands = smoothstep(0.0,0.22,p.y) * step(0.75,fract(p.y*50.0));
+    sky = mix(sky, mix(vec3(0.82,1.,1.),vec3(0.13,0.84,0.94),smoothstep(-0.2,0.18,p.y)),sun*(1.0-bands));
+    for (int i=0; i<4; i++) {
+        float layer=float(i);
+        float y=0.67+layer*0.058-ridge(UV.x*7.0,layer+4.0)*0.128-abs(p.x)*0.17;
+        vec3 rock=base+vec3(0.018,0.29,0.4)*(1.0-0.31*layer)*exp(-1.6*d);
+        sky=mix(sky,rock,smoothstep(y,y+0.002,UV.y));
+    }
+    float mask=smoothstep(0.13,0.68,UV.x)*(1.0-smoothstep(0.59,0.87,UV.y));
+    COLOR=vec4(mix(base,sky,mask*energy),1.);
 }
