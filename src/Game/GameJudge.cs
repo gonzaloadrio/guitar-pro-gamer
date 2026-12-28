@@ -38,7 +38,8 @@ namespace GuitarProGamer
             previewUntil = SongPlayer.NowS() + 0.6;
             app.Synth.PlayEvent(ev);
         }
-        public bool IsRanked => GameSession.Ranked(app.Mode, Player.HasLoop,
+        bool TuningAdapted => app.Shown != null && app.Songs?.BaseTrack != null && !app.Shown.Tuning.SequenceEqual(app.Songs.BaseTrack.Tuning);
+        public bool IsRanked => !TuningAdapted && GameSession.Ranked(app.Mode, Player.HasLoop,
             startTick > (Player.Track?.Measures[0].Start ?? 0), Cfg.GetI("easy", 0), slowed ? 0 : Player.Speed);
         public void SpeedChanged() { if (Player.Speed < 1 && (Player.Playing || Sess.Results.Count > 0)) slowed = true; }
 

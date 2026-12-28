@@ -227,7 +227,7 @@ namespace GuitarProGamer
     // ==================================================================== song options
     public partial class OptionsDialog : ModalWindow
     {
-        CheckBox _loopOn; SpinBox _a, _b;
+        CheckBox _loopOn, _adaptTuning; SpinBox _a, _b;
         OptionButton _order, _colors, _diff;
 
         public OptionsDialog(Main a) : base(a, I18n.T("Song options"), new Vector2(700, 0))
@@ -237,6 +237,8 @@ namespace GuitarProGamer
             aids.AddChild(Check("Raise the speed when a pass is 90 % or better", "auto_speed", false));
             aids.AddChild(Check("Hide the controls while playing", "immersive", true));
             aids.AddChild(Check("Show the fret number on the notes", "note_numbers", true));
+            _adaptTuning = Check("Adapt songs to my guitar's tuning", "adapt_tuning", false, _ => app.Songs.OnTrack());
+            aids.AddChild(_adaptTuning);
             _order = Option(new[] { "Thick string on top", "Thin string on top" }, Cfg.GetB("thick_top", true) ? 0 : 1, i => { Cfg.Set("thick_top", i == 0); app.Game.ApplyOpts(); });
             Body.AddChild(Labeled("String order", _order));
             _colors = Option(new[] { "Colors: classic", "Colors: alternative" }, Cfg.GetS("colors", "a") == "a" ? 0 : 1, i => { Cfg.Set("colors", i == 0 ? "a" : "b"); app.Game.ApplyOpts(); });
@@ -269,13 +271,16 @@ namespace GuitarProGamer
             _a.MaxValue = n; _b.MaxValue = n;
             _a.SetValueNoSignal(Cfg.GetI("loop_a", 1)); _b.SetValueNoSignal(Cfg.GetI("loop_b", 4));
             _loopOn.SetPressedNoSignal(Cfg.GetB("loop_on", false));
+            _adaptTuning.SetPressedNoSignal(Cfg.GetB("adapt_tuning", false));
         }
     }
 
     // ==================================================================== settings
     public partial class SettingsDialog : ModalWindow
     {
-        public OptionButton InBox, OutBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec;
+        public OptionButton InBox, OutBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec, _guitarTuning;
+        readonly List<int[]> _guitarTunings = new();
+        bool _fillingTuning;
 
         public SettingsDialog(Main a) : base(a, I18n.T("Settings"), new Vector2(780, 0))
         {
@@ -315,6 +320,17 @@ namespace GuitarProGamer
             fs.Toggled += v => app.SetFullscreen(v);
             app.FullscreenChanged += v => fs.SetPressedNoSignal(v);
             Body.AddChild(Labeled("Display", fs));
+            _guitarTuning = new OptionButton { FocusMode = FocusModeEnum.None, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(240, 36) };
+            _guitarTuning.ItemSelected += i =>
+            {
+                if (_fillingTuning || i < 0 || i >= _guitarTunings.Count) return;
+                Cfg.SetList("guitar_tuning", _guitarTunings[(int)i]);
+                if (app.Song != null) app.Songs.OnTrack();
+                else app.Audio.UpdateWarn();
+                if (app.Lib.Visible) app.Lib.Refresh();
+            };
+            FillGuitarTuning();
+            Body.AddChild(Labeled("My guitar tuning", _guitarTuning));
             Body.AddChild(Labeled("Guitar", UiSkin.Col(4,
                 Check("Use guitar in menu and library", "guitar_nav", true),
                 Check("Use guitar in pause and results", "practice_nav", false))));
@@ -353,7 +369,34 @@ namespace GuitarProGamer
             DisplayServer.WindowSetVsyncMode(i == 4 ? DisplayServer.VSyncMode.Disabled : DisplayServer.VSyncMode.Enabled);
         }
 
-        public override void OnOpen() { FillDevices(); }
+        void FillGuitarTuning()
+        {
+            if (_guitarTuning == null) return;
+            _fillingTuning = true;
+            try
+            {
+                _guitarTuning.Clear();
+                _guitarTunings.Clear();
+                var cur = app.Audio.GuitarTuning();
+                int sel = -1;
+                foreach (var t in Chords.KnownTunings)
+                {
+                    if (t.midis.SequenceEqual(cur)) sel = _guitarTunings.Count;
+                    _guitarTunings.Add(t.midis);
+                    _guitarTuning.AddItem(Chords.TuningLabel(t.midis));
+                }
+                if (sel < 0 && cur.Count == 6)
+                {
+                    sel = _guitarTunings.Count;
+                    _guitarTunings.Add(cur.ToArray());
+                    _guitarTuning.AddItem(Chords.TuningLabel(cur));
+                }
+                _guitarTuning.Select(Math.Max(sel, 0));
+            }
+            finally { _fillingTuning = false; }
+        }
+
+        public override void OnOpen() { FillDevices(); FillGuitarTuning(); }
 
         public override void Tick(double now, int frame)
         {

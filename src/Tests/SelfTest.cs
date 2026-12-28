@@ -397,6 +397,92 @@ namespace GuitarProGamer
             Check(loop.VisualPos(0) == loop.Loop.b, "last note reaches its end before the loop wraps");
         }
 
+        void TuningAdaptChecks()
+        {
+            GD.Print("== tuning adaptation");
+            var std6to1 = new[] { 40, 45, 50, 55, 59, 64 };
+            var dropD6to1 = new[] { 38, 45, 50, 55, 59, 64 };
+
+            var cSharpTr = new STrack
+            {
+                Name = "Rhythm", Tuning = new() { 61, 56, 52, 47, 42, 37 }, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Tick = 960, Dur = 480, Notes = { new SNote(6, 14, 51) { SlideTo = 12 } } },
+                    new SEvent { Tick = 1440, Dur = 480, Notes = { new SNote(6, 14, 51, NoteKind.Tie) } },
+                    new SEvent { Tick = 1920, Dur = 480, Notes = { new SNote(5, 0, 42) } },
+                    new SEvent { Tick = 2400, Dur = 480, Chord = "E5", Notes = { new SNote(6, 3, 40), new SNote(5, 5, 47), new SNote(4, 5, 52) } },
+                    new SEvent { Tick = 2880, Dur = 480, Chord = "F#5", Notes = { new SNote(6, 5, 42), new SNote(5, 7, 49), new SNote(4, 7, 54) } },
+                    new SEvent { Tick = 3360, Dur = 480, Chord = "C#5", Notes = { new SNote(6, 0, 37), new SNote(5, 2, 44), new SNote(4, 2, 49) } },
+                    new SEvent { Tick = 3840, Dur = 480, Chord = "C#m", Notes = { new SNote(6, 0, 37), new SNote(5, 2, 44), new SNote(4, 2, 49), new SNote(3, 0, 52), new SNote(2, 0, 56), new SNote(1, 0, 61) } },
+                },
+                Moves = { (0, 0) }
+            };
+            var adCSharp = TrackBuilder.AdaptToTuning(cSharpTr, std6to1);
+            Check(adCSharp.Tuning.SequenceEqual(Chords.GuitarStd), "C# std -> E std updates tuning to Standard");
+            var n0 = adCSharp.Events[0].Notes[0];
+            Check(n0.String == 6 && n0.Fret == 11 && n0.Midi == 51 && n0.SlideTo == 9,
+                "C# std (6:14 slide->12) remaps to E std (6:11 slide->9) at exact same pitch");
+            var n1 = adCSharp.Events[1].Notes[0];
+            Check(n1.String == 6 && n1.Fret == 11 && n1.Kind == NoteKind.Tie, "tied note stays on remapped string & fret");
+            var n2 = adCSharp.Events[2].Notes[0];
+            Check(n2.String == 6 && n2.Fret == 2 && n2.Midi == 42, "C# std open 5th (F#2) remaps to E std (6:2) at exact same pitch");
+            var e5 = adCSharp.Events[3].Notes;
+            Check(adCSharp.Events[3].Chord == "E5" && e5[0].String == 6 && e5[0].Fret == 0 && e5[0].Midi == 40 &&
+                e5[1].String == 5 && e5[1].Fret == 2 && e5[1].Midi == 47 &&
+                e5[2].String == 4 && e5[2].Fret == 2 && e5[2].Midi == 52,
+                "C# std E5 (3-5-5) remaps to E std open E5 (0-2-2) at exact same pitch");
+            var fs5 = adCSharp.Events[4].Notes;
+            Check(fs5[0].String == 6 && fs5[0].Fret == 2 && fs5[1].String == 5 && fs5[1].Fret == 4 && fs5[2].String == 4 && fs5[2].Fret == 4,
+                "C# std F#5 (5-7-7) remaps to E std F#5 (2-4-4) at exact same pitch");
+            var cs5 = adCSharp.Events[5].Notes;
+            int cs5Span = cs5.Max(x => x.Fret) - cs5.Min(x => x.Fret);
+            Check(cs5.Select(x => x.String).Distinct().Count() == 3 && cs5Span <= 3 &&
+                cs5.All(x => adCSharp.Tuning[x.String - 1] + x.Fret == x.Midi) &&
+                cs5[0].Midi == 49 && cs5[1].Midi == 56 && cs5[2].Midi == 61,
+                "low C#5 below E2 shifts +1 octave into compact playable voicing in original key");
+            var csm = adCSharp.Events[6].Notes;
+            int csmSpan = csm.Max(x => x.Fret) - csm.Min(x => x.Fret);
+            Check(csm.Select(x => x.String).Distinct().Count() == 6 && csmSpan <= 3 &&
+                csm.All(x => adCSharp.Tuning[x.String - 1] + x.Fret == x.Midi),
+                "6-string low C#m remaps cleanly to playable 6-string barre chord");
+
+            var dropDTr = new STrack
+            {
+                Name = "Drop D", Tuning = new() { 64, 59, 55, 50, 45, 38 }, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Tick = 960, Dur = 480, Notes = { new SNote(6, 2, 40) } },
+                    new SEvent { Tick = 1440, Dur = 480, Chord = "D5", Notes = { new SNote(6, 0, 38), new SNote(5, 0, 45), new SNote(4, 0, 50) } },
+                },
+                Moves = { (0, 0) }
+            };
+            var adDropD = TrackBuilder.AdaptToTuning(dropDTr, std6to1);
+            Check(adDropD.Events[0].Notes[0].String == 6 && adDropD.Events[0].Notes[0].Fret == 0 && adDropD.Events[0].Notes[0].Midi == 40,
+                "Drop D (6:2 = E2) remaps to E std open (6:0 = E2)");
+            var d5 = adDropD.Events[1].Notes;
+            int d5Span = d5.Where(x => x.Fret > 0).DefaultIfEmpty().Max(x => x?.Fret ?? 0) - d5.Where(x => x.Fret > 0).DefaultIfEmpty().Min(x => x?.Fret ?? 0);
+            Check(d5.Select(x => x.String).Distinct().Count() == 3 && d5Span <= 3 &&
+                d5[0].Midi == 50 && d5[1].Midi == 57 && d5[2].Midi == 62 &&
+                d5.All(x => adDropD.Tuning[x.String - 1] + x.Fret == x.Midi),
+                "Drop D low D5 remaps +1 octave to playable D5 on E std");
+
+            var stdTr = new STrack
+            {
+                Name = "Std", Tuning = Chords.GuitarStd.ToList(), Measures = { new SMeasure() },
+                Events = { new SEvent { Tick = 960, Dur = 960, Chord = "E5", Notes = { new SNote(6, 0, 40), new SNote(5, 2, 47), new SNote(4, 2, 52) } } },
+                Moves = { (0, 0) }
+            };
+            var adRev = TrackBuilder.AdaptToTuning(stdTr, dropD6to1);
+            var revNotes = adRev.Events[0].Notes;
+            Check(revNotes[0].String == 6 && revNotes[0].Fret == 2 && revNotes[0].Midi == 40 &&
+                revNotes[1].String == 5 && revNotes[1].Fret == 2 && revNotes[1].Midi == 47 &&
+                revNotes[2].String == 4 && revNotes[2].Fret == 2 && revNotes[2].Midi == 52,
+                "E std open E5 remaps to Drop D (6:2, 5:2, 4:2) at exact same pitch");
+
+            Check(ReferenceEquals(TrackBuilder.AdaptToTuning(stdTr, std6to1), stdTr), "matching tuning returns original track");
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -548,6 +634,7 @@ namespace GuitarProGamer
             SongFolderChecks();
             TuningChecks();
             NavChecks();
+            TuningAdaptChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();

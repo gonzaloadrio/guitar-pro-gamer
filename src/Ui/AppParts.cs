@@ -137,9 +137,24 @@ namespace GuitarProGamer
             var texts = new List<string>();
             if (WarnErr != "") texts.Add(WarnErr);
             if (WarnAudio != "") texts.Add(WarnAudio);
+            var st = app.Dialogs.Tuner.SongTuning();
+            var gt = GuitarTuning();
+            bool mismatch = st.Count > 0 && !st.SequenceEqual(gt);
+            if (mismatch && Cfg.GetB("adapt_tuning", false))
+            {
+                texts.Add(I18n.F("Adapted to %s", Chords.TuningShort(gt)));
+                bool onlyAdapted = WarnErr == "" && WarnAudio == "";
+                app.Game.SetWarning(texts, I18n.T("Use original tuning"), () => { Cfg.Set("adapt_tuning", false); app.Songs.OnTrack(); }, good: onlyAdapted);
+                return;
+            }
             string tun = TuningWarning();
             if (tun != "") texts.Add(tun);
-            app.Game.SetWarning(texts, tun != "" ? I18n.T("Go to the tuner (the song's tuning)") : "", () => app.Dialogs.Tuner.OpenTuner(true), false);
+            app.Game.SetWarning(texts,
+                tun != "" ? I18n.T("Adapt to my tuning") : "",
+                () => { Cfg.Set("adapt_tuning", true); app.Songs.OnTrack(); },
+                good: false,
+                btn2Text: tun != "" ? I18n.T("Go to the tuner (the song's tuning)") : "",
+                btn2Action: () => app.Dialogs.Tuner.OpenTuner(true));
         }
 
         public List<int> GuitarTuning()
@@ -280,8 +295,15 @@ namespace GuitarProGamer
             int idx = Math.Max(app.Game.TrackBox.Selected, 0);
             BaseTrack = app.Song.Tracks[idx];
             int easy = Cfg.GetI("easy", 0);
-            string key = $"{app.Song.Path}|{idx}|{easy}";
-            if (!app.TrackCache.TryGetValue(key, out var shown)) app.TrackCache[key] = shown = TrackBuilder.SimplifyTrack(BaseTrack, easy);
+            bool adapt = Cfg.GetB("adapt_tuning", false);
+            var myTuning = app.Audio.GuitarTuning();
+            string tuneKey = adapt ? string.Join(",", myTuning) : "orig";
+            string key = $"{app.Song.Path}|{idx}|{easy}|{tuneKey}";
+            if (!app.TrackCache.TryGetValue(key, out var shown))
+            {
+                var tuned = adapt && !BaseTrack.Adapted ? TrackBuilder.AdaptToTuning(BaseTrack, myTuning) : BaseTrack;
+                app.TrackCache[key] = shown = TrackBuilder.SimplifyTrack(tuned, easy);
+            }
             app.Shown = shown;
             app.Player.SetTrack(app.Shown);
             if (keep >= 0.0) app.Player.SeekTick(keep);

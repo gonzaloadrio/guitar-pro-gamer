@@ -198,7 +198,7 @@ namespace GuitarProGamer
         /// <summary>Tuning of the current track (from the 6th to the 1st string) or empty if it is not an unadapted 6-string guitar.</summary>
         public List<int> SongTuning()
         {
-            var sh = app.Shown;
+            var sh = app.Songs.BaseTrack ?? app.Shown;
             if (sh == null || sh.Tuning.Count != 6 || (sh.AdaptNote != "" && sh.Adapted)) return new();
             var o = new List<int>();
             for (int k = 5; k >= 0; k--) o.Add(sh.Tuning[k] - sh.Capo);
@@ -301,7 +301,7 @@ namespace GuitarProGamer
                     bool adjusting = _guide.Cents is double previous && Math.Abs(previous) > TuningGuide.Tolerance;
                     if (_guide.Read(r.F, now))
                     {
-                        if (_guide.Count == 6) { Cfg.SetList("guitar_tuning", _notes); app.Audio.UpdateWarn(); }
+                        if (_guide.Count == 6) { Cfg.SetList("guitar_tuning", _notes); if (Cfg.GetB("adapt_tuning", false) && app.Song != null) app.Songs.OnTrack(); else app.Audio.UpdateWarn(); }
                         RestartReading();
                         Present(confirmed: current);
                         _resumeAt = now + 1.1;
