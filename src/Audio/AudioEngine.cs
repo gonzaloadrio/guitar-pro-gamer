@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
@@ -53,7 +54,7 @@ namespace GuitarProGamer
 
         // Loudness measured per gain value, used to compensate it when switching presets
         static readonly double[] GainRms = { 0.0101, 0.017, 0.047, 0.0939, 0.1319, 0.1574, 0.1727, 0.1809, 0.1852, 0.1876, 0.189 };
-        const int Ring = 16384;
+        const int Ring = 32768;
 
         public Dictionary<string, double> P_ = new();
         public bool Running, Muted;
@@ -275,6 +276,41 @@ namespace GuitarProGamer
             }
             return o;
         }
+
+        /// <summary>Copies the last n mono samples of the "in" or "out" signal into dst without allocating.</summary>
+        public int CopySnapshot(string which, float[] dst, int n)
+        {
+            var r = _ring[which];
+            int w = _wpos[which];
+            n = Math.Min(Math.Min(n, Ring), dst.Length);
+            if (n <= 0) return 0;
+            int start = w - n;
+            if (start >= 0) Array.Copy(r, start, dst, 0, n);
+            else
+            {
+                Array.Copy(r, Ring + start, dst, 0, -start);
+                Array.Copy(r, 0, dst, -start, w);
+            }
+            return n;
+        }
+
+        public int WindowSize(int samplesAt48k)
+        {
+            int mult = Math.Max(1, Dsp.SpectrumDecimation(MixRate()) / 2);
+            return Math.Clamp(samplesAt48k * mult, samplesAt48k, Ring);
+        }
+
+        /// <summary>Returns a pooled buffer holding a sample-rate-scaled mono window; caller returns buf to ArrayPool.</summary>
+        public (float[] buf, int len) RentSnapshotWindow(string which, int samplesAt48k)
+        {
+            int len = WindowSize(samplesAt48k);
+            var buf = ArrayPool<float>.Shared.Rent(len);
+            int got = CopySnapshot(which, buf, len);
+            return (buf, got);
+        }
+
+        /// <summary>Returns a sample-rate-scaled mono window matching the duration of samplesAt48k at 48 kHz.</summary>
+        public float[] SnapshotWindow(string which, int samplesAt48k) => Snapshot(which, WindowSize(samplesAt48k));
 
         public double OutputLatency() => AudioServer.GetOutputLatency();
         public double MixRate() => AudioServer.GetMixRate();

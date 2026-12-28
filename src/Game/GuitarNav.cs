@@ -50,7 +50,7 @@ namespace GuitarProGamer
             if (_due > 0 && now >= _due)
             {
                 _due = -1;
-                var post = Dsp.ComputeSpectrum(eng.Snapshot("in", 8192), eng.MixRate());
+                var post = Dsp.ComputeSpectrum(eng.SnapshotWindow("in", 8192), eng.MixRate());
                 var m = Classify(_pre, post, app.Audio.GuitarTuning());
                 if (m != Move.None)
                 {
@@ -58,12 +58,12 @@ namespace GuitarProGamer
                     Moved?.Invoke(m);
                 }
             }
-            double level = Rms(eng.Snapshot("in", 512));
+            double level = Rms(eng.SnapshotWindow("in", 512));
             bool attack = level > Math.Max(0.006, _slow * 2.2) && now - _lastOnset > 0.28 && now > _quietUntil && _due < 0;
             _slow += (level - _slow) * (level > _slow ? 0.5 : 0.08);
             if (!attack) return;
             _lastOnset = now;
-            _pre = Dsp.ComputeSpectrum(eng.Snapshot("in", 8192), eng.MixRate());
+            _pre = Dsp.ComputeSpectrum(eng.SnapshotWindow("in", 8192), eng.MixRate());
             _due = now + 0.17;                                         // the analysis window (8192 samples) is then filled by the new note
         }
 

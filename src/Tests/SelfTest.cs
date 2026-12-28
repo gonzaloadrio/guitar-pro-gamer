@@ -611,6 +611,129 @@ namespace GuitarProGamer
             var sp = Dsp.ComputeSpectrum(chord, fs);
             Check(Dsp.NotesHeard(sp, notes), "chord notes heard");
             Check(!Dsp.NotesHeard(sp, new[] { 466.16 }), "absent note not heard");
+            double fs96 = 96000;
+            foreach (double f0 in new[] { 82.41, 110.0, 329.63 })
+            {
+                var x = new float[8192];
+                for (int i = 0; i < x.Length; i++) x[i] = (float)(0.3 * Math.Sin(2 * Math.PI * f0 * i / fs96) + 0.1 * Math.Sin(4 * Math.PI * f0 * i / fs96));
+                double est = Dsp.Yin(x, fs96);
+                Check(Math.Abs(est / f0 - 1) < 0.01, $"yin 96kHz {f0} Hz -> {est:F2}");
+            }
+            var chord96 = new float[16384];
+            foreach (var n in notes) for (int i = 0; i < chord96.Length; i++) chord96[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * i / fs96));
+            var sp96 = Dsp.ComputeSpectrum(chord96, fs96);
+            Check(Math.Abs(sp96.Df - 5.86) < 0.05 && Dsp.NotesHeard(sp96, notes), $"quiet E chord heard at 96kHz (df={sp96.Df:F2})");
+            Check(!Dsp.NotesHeard(sp96, new[] { 466.16 }), "absent note not heard at 96kHz");
+
+            var weakRoot = new float[16384];
+            for (int i = 0; i < weakRoot.Length; i++)
+            {
+                double t = i / fs96;
+                weakRoot[i] += (float)(0.00028 * Math.Sin(2 * Math.PI * 82.41 * t)
+                    + 0.004 * Math.Sin(2 * Math.PI * 164.82 * t)
+                    + 0.003 * Math.Sin(2 * Math.PI * 247.23 * t));
+                foreach (var n in notes.Skip(1)) weakRoot[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * t));
+            }
+            Check(Dsp.NotesHeard(Dsp.ComputeSpectrum(weakRoot, fs96), notes), "weak-fundamental low E2 chord accepted via harmonics");
+
+            var missingRoot = new float[16384];
+            for (int i = 0; i < missingRoot.Length; i++)
+            {
+                double t = i / fs96;
+                foreach (var n in notes.Skip(1)) missingRoot[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * t));
+            }
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(missingRoot, fs96), notes), "missing-root chord still rejected");
+            foreach (double sr in new[] { 88200.0, 176400.0, 192000.0 })
+            {
+                int mult = Math.Max(1, Dsp.SpectrumDecimation(sr) / 2);
+                var yx = new float[4096 * mult];
+                for (int i = 0; i < yx.Length; i++) yx[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 110.0 * i / sr) + 0.1 * Math.Sin(4 * Math.PI * 110.0 * i / sr));
+                double est = Dsp.Yin(yx, sr);
+                Check(Math.Abs(est / 110.0 - 1) < 0.01, $"yin {sr} Hz 110 Hz -> {est:F2}");
+
+                var cx = new float[8192 * mult];
+                foreach (var n in notes) for (int i = 0; i < cx.Length; i++) cx[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * i / sr));
+                var csp = Dsp.ComputeSpectrum(cx, sr);
+                Check(csp.Df >= 5.3 && csp.Df <= 5.9 && Dsp.NotesHeard(csp, notes), $"chord heard at {sr} Hz (df={csp.Df:F2})");
+            }
+
+            // Realistic rich 6-string guitar chord (harmonics 1..5, +-28c fretting detune, background noise).
+            var rnd = new Random(42);
+            float[] MakeChord(double[] targetFreqs, double sr, double detuneCents = 0)
+            {
+                var buf = new float[8192];
+                for (int i = 0; i < buf.Length; i++)
+                {
+                    double t = i / sr;
+                    double v = 0.0005 * (rnd.NextDouble() * 2 - 1);
+                    for (int s = 0; s < targetFreqs.Length; s++)
+                    {
+                        double sign = s % 2 == 0 ? 1.0 : -1.0;
+                        double f = targetFreqs[s] * Math.Pow(2.0, sign * detuneCents / 1200.0);
+                        for (int h = 1; h <= 5; h++)
+                            v += (0.015 / h) * Math.Sin(2 * Math.PI * f * h * t);
+                    }
+                    buf[i] = (float)v;
+                }
+                return buf;
+            }
+            double[] gMaj = { 98.00, 123.47, 146.83, 196.00, 246.94, 392.00 };
+            double[] eMin = { 82.41, 123.47, 164.81, 196.00, 246.94, 329.63 };
+            double[] eMaj = { 82.41, 123.47, 164.81, 207.65, 246.94, 329.63 };
+            double[] aMin = { 110.00, 164.81, 220.00, 261.63, 329.63 };
+            double[] dMaj = { 146.83, 220.00, 293.66, 369.99 };
+            Check(Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(gMaj, 48000, 28), 48000), gMaj), "rich detuned G chord accepted");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(eMin, 48000), 48000), eMaj), "Em rejected against E major");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(aMin, 48000), 48000), eMin), "Am rejected against Em");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(gMaj, 48000), 48000), dMaj), "G rejected against D major");
+
+            // Verify ThreadStatic scratch reuse produces identical results across lengths and never bleeds into silence.
+            var yin96 = new float[16384];
+            for (int i = 0; i < yin96.Length; i++) yin96[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 110.0 * i / 96000.0));
+            var yin48 = new float[4096];
+            for (int i = 0; i < yin48.Length; i++) yin48[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 329.63 * i / 48000.0));
+            var silence48 = new float[4096];
+            double y96a = Dsp.Yin(yin96, 96000.0);
+            double y48a = Dsp.Yin(yin48, 48000.0);
+            double ySil = Dsp.Yin(silence48, 48000.0);
+            double y96b = Dsp.Yin(yin96, 96000.0);
+            double y48b = Dsp.Yin(yin48, 48000.0);
+            Check(Math.Abs(y96a - y96b) < 1e-6 && Math.Abs(y48a - y48b) < 1e-6 && ySil == 0.0 &&
+                Math.Abs(y96a / 110.0 - 1.0) < 0.01 && Math.Abs(y48a / 329.63 - 1.0) < 0.01, "dsp yin scratch reuse clean across sizes and silence");
+
+            float[] magReuse = null;
+            var spReuse96 = Dsp.ComputeSpectrumInto(chord96.AsSpan(), 96000.0, ref magReuse);
+            bool sp96Ok = Dsp.NotesHeard(spReuse96, notes);
+            var spReuse48 = Dsp.ComputeSpectrumInto(chord.AsSpan(), 48000.0, ref magReuse);
+            bool sp48Ok = Dsp.NotesHeard(spReuse48, notes);
+            var spReuseSil = Dsp.ComputeSpectrumInto(new float[8192].AsSpan(), 48000.0, ref magReuse);
+            bool spSilOk = !Dsp.NotesHeard(spReuseSil, notes) && spReuseSil.Mag.All(v => v < 1e-7f);
+            var spReuse96b = Dsp.ComputeSpectrumInto(chord96.AsSpan(), 96000.0, ref magReuse);
+            Check(sp96Ok && sp48Ok && spSilOk && Dsp.NotesHeard(spReuse96b, notes) &&
+                Math.Abs(spReuse96b.Df - spReuse96.Df) < 1e-6, "dsp spectrum scratch reuse clean across sizes and silence");
+
+            var snapEng = new AudioEngine();
+            try
+            {
+                var chunk = new Vector2[5000];
+                for (int i = 0; i < chunk.Length; i++) { float v = (i % 1000) * 0.001f; chunk[i] = new Vector2(v, v); }
+                snapEng.PushInput(chunk);
+                var preRef = snapEng.Snapshot("in", 4096);
+                var preCopy = new float[4096];
+                int preGot = snapEng.CopySnapshot("in", preCopy, 4096);
+                Check(preGot == 4096 && preCopy.SequenceEqual(preRef), "audio CopySnapshot matches Snapshot before wrap");
+
+                for (int k = 0; k < 7; k++)
+                {
+                    for (int i = 0; i < chunk.Length; i++) { float v = ((k * 5000 + i) % 1000) * 0.001f; chunk[i] = new Vector2(v, v); }
+                    snapEng.PushInput(chunk);
+                }
+                var postRef = snapEng.Snapshot("in", 8192);
+                var postCopy = new float[8192];
+                int postGot = snapEng.CopySnapshot("in", postCopy, 8192);
+                Check(postGot == 8192 && postCopy.SequenceEqual(postRef), "audio CopySnapshot matches Snapshot after wrap");
+            }
+            finally { snapEng.Free(); }
             GD.Print("== misc");
             Check(I18n.Sprintf("%d pts · %+.0f ms · %s · 100%%", 42, -3.4, "x") == "42 pts · -3 ms · x · 100%", "sprintf");
             Check(Chords.IdentifyChord(new() { 40, 47, 52, 56, 59, 64 }) == "E", "identify E");

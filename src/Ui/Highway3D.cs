@@ -48,6 +48,16 @@ namespace GuitarProGamer
         readonly List<BeatSlot> _beats = new();
         readonly List<RingSlot> _rings = new(); int _ringNext;
         readonly List<CpuParticles3D> _bursts = new(); int _burstNext;
+        readonly List<CpuParticles3D> _smallBursts = new(); int _smallBurstNext;
+        readonly HashSet<int> _used = new();
+        SphereMesh _burstMesh;
+        StandardMaterial3D _burstMat;
+        Gradient _burstRamp;
+        QuadMesh _ringQuad;
+        bool _fxWarmed;
+        static readonly string[] FretText = Enumerable.Range(0, MaxFret + 1).Select(i => i.ToString()).ToArray();
+        static readonly string[] TieFretText = Enumerable.Range(0, MaxFret + 1).Select(i => $"({i})").ToArray();
+        static readonly string[] FingerText = { "0", "1", "2", "3", "4", "5" };
         CpuParticles3D _ambient;
         Font _numFont, _textFont;
         public int StringCount = 6; bool _camReady;
@@ -151,30 +161,34 @@ namespace GuitarProGamer
                 MaterialOverride = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, VertexColorUseAsAlbedo = true, AlbedoColor = new Color(0.6f, 1f, 0.9f, 0.7f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha }
             };
             AddChild(_ambient);
-            for (int i = 0; i < 14; i++)
+            _burstRamp = new Gradient();
+            _burstRamp.SetColor(0, new Color(1, 1, 1, 1)); _burstRamp.SetColor(1, new Color(1, 1, 1, 0));
+            _burstMesh = new SphereMesh { Radius = 0.045f, Height = 0.09f, RadialSegments = 6, Rings = 3 };
+            _burstMat = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, VertexColorUseAsAlbedo = true, Transparency = BaseMaterial3D.TransparencyEnum.Alpha, BlendMode = BaseMaterial3D.BlendModeEnum.Add };
+            _ringQuad = Quad(2.2f, 2.2f);
+            for (int i = 0; i < 16; i++)
             {
-                var p = NewBurst(); AddChild(p); _bursts.Add(p);
+                var p = NewBurst(16); AddChild(p); _bursts.Add(p);
             }
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < 12; i++)
             {
-                var m = Mat("ring"); m.RenderPriority = 9; var q = new MeshInstance3D { Mesh = Quad(2.2f, 2.2f), MaterialOverride = m, Visible = false };
+                var p = NewBurst(8); AddChild(p); _smallBursts.Add(p);
+            }
+            for (int i = 0; i < 32; i++)
+            {
+                var m = Mat("ring"); m.RenderPriority = 9; var q = new MeshInstance3D { Mesh = _ringQuad, MaterialOverride = m, Visible = false };
                 AddChild(q); _rings.Add(new RingSlot { M = q, Mat = m });
             }
         }
 
-        CpuParticles3D NewBurst()
+        CpuParticles3D NewBurst(int amount) => new()
         {
-            var g = new Gradient();
-            g.SetColor(0, new Color(1, 1, 1, 1)); g.SetColor(1, new Color(1, 1, 1, 0));
-            return new CpuParticles3D
-            {
-                Emitting = false, OneShot = true, Explosiveness = 1f, Amount = 22, Lifetime = 0.7, Direction = new Vector3(0, 0.6f, 1), Spread = 80,
-                InitialVelocityMin = 1.5f, InitialVelocityMax = 5.5f, Gravity = new Vector3(0, -5f, 0), ColorRamp = g,
-                Mesh = new SphereMesh { Radius = 0.045f, Height = 0.09f, RadialSegments = 6, Rings = 3 },
-                MaterialOverride = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, VertexColorUseAsAlbedo = true, Transparency = BaseMaterial3D.TransparencyEnum.Alpha, BlendMode = BaseMaterial3D.BlendModeEnum.Add },
-                ScaleAmountMin = 0.6f, ScaleAmountMax = 1.6f
-            };
-        }
+            Emitting = false, OneShot = true, Explosiveness = 1f, Amount = amount, Lifetime = 0.7, Direction = new Vector3(0, 0.6f, 1), Spread = 80,
+            InitialVelocityMin = 1.5f, InitialVelocityMax = 5.5f, Gravity = new Vector3(0, -5f, 0), ColorRamp = _burstRamp,
+            Mesh = _burstMesh,
+            MaterialOverride = _burstMat,
+            ScaleAmountMin = 0.6f, ScaleAmountMax = 1.6f
+        };
 
         // ---------------------------------------------------------------- pools
         GemSlot Gem(int i)
@@ -244,6 +258,7 @@ namespace GuitarProGamer
             UpdateCamera(tr, pos, dt);
             double halfW = HalfW();
             double cx = FretX(CamCenter);
+            if (!_fxWarmed) { _fxWarmed = true; WarmFx(cx, now); }
             if (tr != null) RunFx(tr, pos, n, now, cx, zk);
             int combo = Sess?.Combo ?? 0;
             double streak = Math.Clamp(combo / 30.0, 0.0, 1.0);
@@ -267,16 +282,16 @@ namespace GuitarProGamer
                 }
             }
             // only the frets the next notes use are lit (wires and fret number)
-            var used = new HashSet<int>();
+            _used.Clear();
             if (tr != null)
             {
                 int j0 = Player.FirstStillSounding(pos - 300); double lim = pos + 2600;
                 for (int j = j0; j < tr.Events.Count && tr.Events[j].Tick <= lim; j++)
                     if (tr.Events[j].Tick + tr.Events[j].Dur >= pos - 300)
-                        foreach (var nt in tr.Events[j].Notes) if (nt.Fret > 0) used.Add(nt.Fret);
+                        foreach (var nt in tr.Events[j].Notes) if (nt.Fret > 0) _used.Add(nt.Fret);
             }
             float ka = (float)(1.0 - Math.Exp(-dt * 9.0));
-            for (int f = 0; f <= MaxFret + 1; f++) _lit[f] += ((used.Contains(f) ? 1f : 0f) - _lit[f]) * ka;
+            for (int f = 0; f <= MaxFret + 1; f++) _lit[f] += ((_used.Contains(f) ? 1f : 0f) - _lit[f]) * ka;
             var gold = new Color(1f, 0.82f, 0.35f, 0.98f); var dimWire = new Color(.74f,.79f,.84f,.92f);
             for (int f = 0; f <= MaxFret; f++)
             {
@@ -378,7 +393,9 @@ namespace GuitarProGamer
                 double dz = ev.Dur * zk;
                 double nearZ = Math.Min(0, z - .18);
                 double farZ = Math.Max(-Far, z - dz);
-                bool slides = ev.Notes.Exists(q => q.SlideTo >= 0);
+                bool slides = false;
+                for (int ni = 0; ni < ev.Notes.Count; ni++)
+                    if (ev.Notes[ni].SlideTo >= 0) { slides = true; break; }
                 bool hasTail = dz > (slides ? .4 : 1.4) && nearZ > farZ && approach > .01;
                 if (!showHead && !hasTail) continue;
                 int pc = 0; int minS = 99, maxS = 0;
@@ -439,7 +456,10 @@ namespace GuitarProGamer
                     g.Num.Visible = showNum && z > -Far * 0.8;
                     if (g.Num.Visible)
                     {
-                        g.Num.Text = openSolo ? I18n.T("Open string") : nt.Kind == NoteKind.Dead ? "x" : nt.Kind == NoteKind.Tie ? $"({nt.Fret})" : nt.Fret.ToString();
+                        string numTxt = openSolo ? I18n.T("Open string") : nt.Kind == NoteKind.Dead ? "x" :
+                            nt.Kind == NoteKind.Tie ? ((uint)nt.Fret < TieFretText.Length ? TieFretText[nt.Fret] : $"({nt.Fret})") :
+                            ((uint)nt.Fret < FretText.Length ? FretText[nt.Fret] : nt.Fret.ToString());
+                        if (g.Num.Text != numTxt) g.Num.Text = numTxt;
                         g.Num.Modulate = new Color(1, 1, 1, (float)alpha);
                         g.Num.OutlineModulate = new Color(0.02f, 0.03f, 0.08f, (float)(alpha * 0.9));
                         g.Num.Position = new Vector3(0, 0.01f, 0.04f);
@@ -471,7 +491,8 @@ namespace GuitarProGamer
                     g.Finger.Visible = fing;
                     if (fing)
                     {
-                        g.Finger.Text = nt.Finger.ToString();
+                        string fingTxt = (uint)nt.Finger < FingerText.Length ? FingerText[nt.Finger] : nt.Finger.ToString();
+                        if (g.Finger.Text != fingTxt) g.Finger.Text = fingTxt;
                         g.Finger.Modulate = new Color(1f, 0.95f, 0.6f, (float)alpha);
                         g.Finger.OutlineModulate = new Color(0, 0, 0, (float)alpha);
                         g.Finger.Position = new Vector3((float)(-.5 * w * grow - .06), (float)(.43 * gh * grow), .05f);
@@ -484,7 +505,9 @@ namespace GuitarProGamer
                     var e = Ev(ei++);
                     e.Root.Visible = true;
                     double fx0 = minF < 99 ? minF : 1, fx1 = maxF > 0 ? maxF : 1;
-                    bool anyOpen = ev.Notes.Any(q => q.Kind == NoteKind.Normal && q.Fret == 0);
+                    bool anyOpen = false;
+                    for (int ni = 0; ni < ev.Notes.Count; ni++)
+                        if (ev.Notes[ni].Kind == NoteKind.Normal && ev.Notes[ni].Fret == 0) { anyOpen = true; break; }
                     double x0 = FretX(fx0) - FW * 0.55, x1 = FretX(fx1) + FW * 0.55;
                     if (anyOpen && minF >= 99) { x0 = cx - halfW * 0.5; x1 = cx + halfW * 0.5; }
                     double yTop = RowY(minS, n) + 0.33, yBot = RowY(maxS, n) - 0.33;
@@ -589,7 +612,8 @@ namespace GuitarProGamer
                 if (f.Restart)
                 {
                     foreach (var r in _rings) r.T0 = -10;
-                    foreach (var b in _bursts) b.Visible = false;
+                    foreach (var b in _bursts) { b.Visible = false; b.Emitting = false; }
+                    foreach (var b in _smallBursts) { b.Visible = false; b.Emitting = false; }
                     _glow.Clear();
                     _impactTime = -10;
                     continue;
@@ -637,6 +661,21 @@ namespace GuitarProGamer
             return "↑" + (quarters >= 4 ? (quarters / 4).ToString() : "") + part;
         }
 
+        void WarmFx(double cx, double now)
+        {
+            var r = _rings[^1];
+            r.M.Position = new Vector3((float)cx, (float)MidY, -2f);
+            r.M.Scale = new Vector3(0.01f, 0.01f, 1f);
+            r.Mat.SetShaderParameter("color", new Color(1, 1, 1, 0));
+            r.Mat.SetShaderParameter("progress", 0.99f);
+            r.Mat.SetShaderParameter("broken", false);
+            r.T0 = now - 0.48; r.Dur = 0.5; r.M.Visible = true;
+            var b = _bursts[^1];
+            b.Position = new Vector3((float)cx, (float)MidY, -2f);
+            b.Color = new Color(0, 0, 0, 0);
+            b.Visible = true; b.Restart(); b.Emitting = true;
+        }
+
         void SpawnHit(SEvent ev, FxEvent fx, double now, int n, double z)
         {
             string grade = fx.Grade;
@@ -645,7 +684,10 @@ namespace GuitarProGamer
             var gcol = good ? GameSession.Grades[grade].Color : UiSkin.Red;
             var accent = ComboColor(fx.Combo);
             double cx = FretX(CamCenter);
-            double openX = OpenX(cx, HalfW(), ev.Notes.Count(note => note.Kind == NoteKind.Normal) == 1);
+            int normalCount = 0;
+            for (int ni = 0; ni < ev.Notes.Count; ni++)
+                if (ev.Notes[ni].Kind == NoteKind.Normal) normalCount++;
+            double openX = OpenX(cx, HalfW(), normalCount == 1);
             var notes = ev.Playable();
             // Adjacent strings overlap in projection. Keep the sum of additive flares in check.
             float opacity = good ? 1f / MathF.Sqrt(Math.Max(1, notes.Count)) : 1f;
@@ -659,13 +701,43 @@ namespace GuitarProGamer
                 float size = grade switch { "perfect" => 2.2f, "good" => 1.8f, "ok" => 1.4f, "wrong" => 1.9f, _ => 1.5f };
                 SpawnRing(p, new Color(gcol, opacity), size + level * .22f, .5, !good);
                 if (grade == "perfect") SpawnRing(p, new Color(accent.Lightened(.5f), opacity * .75f), size * .65f, .32);
-                var b = _bursts[_burstNext]; _burstNext = (_burstNext + 1) % _bursts.Count;
+                CpuParticles3D b;
+                if (grade is "perfect" or "good")
+                {
+                    b = _bursts[_burstNext]; _burstNext = (_burstNext + 1) % _bursts.Count;
+                }
+                else
+                {
+                    b = _smallBursts[_smallBurstNext]; _smallBurstNext = (_smallBurstNext + 1) % _smallBursts.Count;
+                }
                 b.Visible = true; b.Position = p;
-                b.Amount = level * 4 + (grade switch { "perfect" => 18, "good" => 11, "ok" => 6, "wrong" => 10, _ => 5 });
+                if (grade == "perfect")
+                {
+                    b.ScaleAmountMin = 0.65f + level * 0.08f;
+                    b.ScaleAmountMax = 1.55f + level * 0.15f;
+                    b.InitialVelocityMax = 5.5f + level;
+                }
+                else if (grade == "good")
+                {
+                    b.ScaleAmountMin = 0.55f + level * 0.05f;
+                    b.ScaleAmountMax = 1.25f + level * 0.10f;
+                    b.InitialVelocityMax = 4.8f + level * 0.8f;
+                }
+                else if (grade == "ok")
+                {
+                    b.ScaleAmountMin = 0.45f;
+                    b.ScaleAmountMax = 1.0f;
+                    b.InitialVelocityMax = 4.2f;
+                }
+                else
+                {
+                    b.ScaleAmountMin = 0.50f;
+                    b.ScaleAmountMax = 1.15f;
+                    b.InitialVelocityMax = 4.0f;
+                }
                 b.Color = good ? sc.Lerp(accent, .25f + level * .2f).Lightened(.25f) : UiSkin.Red;
                 b.Direction = good ? new Vector3(0, 1, .2f) : new Vector3(0, -.7f, 1);
                 b.Spread = good ? 62 : 45;
-                b.InitialVelocityMax = good ? 5.5f + level : 4;
                 b.Restart(); b.Emitting = true;
             }
         }
