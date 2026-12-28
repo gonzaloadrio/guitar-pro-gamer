@@ -13,10 +13,16 @@ namespace GuitarProGamer
 
     public class NoteResult { public string Grade; public double? Dt, Cents; public List<int> Extras = new(); }
 
-    public class Popup { public string Text; public Color Color; public double T; public int Idx; }
+    public class Popup
+    {
+        public string Label, Detail;
+        public Color Color;
+        public double T;
+        public int Points;
+    }
 
-    /// <summary>Visual effect pending to be shown: a graded note, a combo milestone or a "restart" marker.</summary>
-    public class FxEvent { public int Idx; public string Grade = ""; public double T; public int Milestone; public bool Restart, Free; }
+    /// <summary>Pending highway effect. Capture the combo before another note can change it in the same frame.</summary>
+    public class FxEvent { public int Idx; public string Grade = ""; public double T; public int Combo; public bool Restart, Free; }
 
     public class RunSummary
     {
@@ -50,11 +56,13 @@ namespace GuitarProGamer
         public Dictionary<int, NoteResult> Results = new();
         public int Score, Combo, MaxCombo;
         public Dictionary<string, int> Counts = new();
-        public List<Popup> Popups = new();
+        public Popup LastPopup { get; private set; }
+        public FxEvent Milestone { get; private set; }
+        public (int Count, double Time) LostCombo { get; private set; }
         public RunSummary Summary;
         public double SummaryUntil;
         public string BannerText = ""; public double BannerUntil;
-        public List<FxEvent> Fx = new();
+        public readonly List<FxEvent> Fx = new();
 
         public static string TierTiming(double dtMs)
         {
@@ -72,6 +80,7 @@ namespace GuitarProGamer
             return Array.IndexOf(Order, a) < Array.IndexOf(Order, b) ? a : b;
         }
         public static int Multiplier(int c) => 1 + Math.Min(c / 10, 3);
+        public static bool IsMilestone(int combo) => combo is 5 or 25 || (combo > 0 && combo % 10 == 0);
         public static int StarsFor(double acc) => acc >= 92.0 ? 3 : acc >= 80.0 ? 2 : acc >= 60.0 ? 1 : 0;
 
         public GameSession() { Reset(); }
@@ -86,7 +95,17 @@ namespace GuitarProGamer
         {
             FirstTry = 0; Retried.Clear(); Results = new(); Score = 0; Combo = 0; MaxCombo = 0;
             Counts = new() { ["perfect"] = 0, ["good"] = 0, ["ok"] = 0, ["wrong"] = 0, ["miss"] = 0 };
-            Popups = new(); Fx = new();
+            LastPopup = null; Milestone = null; LostCombo = default;
+            Fx.Clear();
+            Fx.Add(new FxEvent { Restart = true });
+        }
+
+        public void Retry(int idx, double now)
+        {
+            Retried.Add(idx);
+            Milestone = null;
+            LastPopup = null;
+            Fx.Add(new FxEvent { Idx = idx, Grade = "wrong", T = now });
         }
 
         public void Add(int idx, string grade, double? dt = null, double? cents = null, List<int> extras = null)
@@ -95,24 +114,27 @@ namespace GuitarProGamer
             extras ??= new();
             if (extras.Count > 0 && grade == "perfect") grade = "good";
             var g = Grades[grade];
+            int previous = Combo, points = g.Points * Multiplier(previous);
             if (g.Points > 0)
             {
                 if (!Retried.Contains(idx)) FirstTry++;
-                Score += g.Points * Multiplier(Combo);
+                Score += points;
                 Combo++;
                 MaxCombo = Math.Max(MaxCombo, Combo);
             }
-            else Combo = 0;
+            else { Combo = 0; Milestone = null; }
             Counts[grade]++;
             double now = Time.GetTicksMsec() / 1000.0;
-            Fx.Add(new FxEvent { Idx = idx, Grade = grade, T = now });
-            if (g.Points > 0 && Combo > 0 && (Combo % 10 == 0 || Combo == 25 || Combo == 50))
-                Fx.Add(new FxEvent { Milestone = Combo, T = now });
+            var fx = new FxEvent { Idx = idx, Grade = grade, T = now, Combo = Combo };
+            Fx.Add(fx);
+            if (IsMilestone(Combo)) { Milestone = fx; LostCombo = default; }
+            if (points == 0 && previous > 0) LostCombo = (previous, now);
             Results[idx] = new NoteResult { Grade = grade, Dt = dt, Cents = cents, Extras = extras };
             var extra = new List<string>();
             if (dt != null && (grade is "perfect" or "good" or "ok"))
             {
                 if (Math.Abs(dt.Value) > 40.0) extra.Add(I18n.T(dt < 0 ? "EARLY" : "LATE"));
+                else extra.Add(I18n.T("On time"));
                 extra.Add(I18n.Sprintf("%+.0f ms", dt.Value));
             }
             // right note but badly tuned: say so instead of a plain "wrong note"
@@ -124,13 +146,13 @@ namespace GuitarProGamer
             }
             if (extras.Count > 0)
                 extra.Add(I18n.F(extras.Count == 1 ? "extra string %s" : "extra strings %s", string.Join(", ", extras)));
-            Popups.Add(new Popup
+            LastPopup = new Popup
             {
-                Text = I18n.T(outOfTune ? "OUT OF TUNE" : g.Label) + (extra.Count > 0 ? "  " + string.Join(" · ", extra) : ""),
-                Color = outOfTune ? new Color("#ff9a3c") : g.Color,
-                T = Time.GetTicksMsec() / 1000.0, Idx = idx
-            });
-            while (Popups.Count > 24) Popups.RemoveAt(0);
+                Label = I18n.T(outOfTune ? "OUT OF TUNE" : g.Label),
+                Detail = string.Join(" · ", extra),
+                Color = outOfTune ? new Color("#ff9a3c") : grade == "miss" ? new Color("#ff526c") : g.Color,
+                T = now, Points = points
+            };
         }
 
         /// <summary>% accuracy: weighted average of what was graded (or over n notes).</summary>

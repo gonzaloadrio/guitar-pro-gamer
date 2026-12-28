@@ -21,12 +21,19 @@ namespace GuitarProGamer
         public int String = 1, Fret, Midi;
         public string Kind = NoteKind.Normal;
         public int Finger;           // 0 = no finger (open); 1 index … 4 pinky
+        public double Bend;          // semitones the string is pushed above the fretted pitch; 0 = no bend
+
+        public Tech Tech;
+        public int SlideTo = -1;     // target fret of a slide
+        public int GraceFret = -1;
+        public int Shift;            // semitones from Midi to what actually sounds (natural harmonics)
+        public int Target => Midi + Shift;
 
         public SNote() { }
         public SNote(int s, int fret, int midi, string kind = NoteKind.Normal, int finger = 0)
         { String = s; Fret = fret; Midi = midi; Kind = kind; Finger = finger; }
         public bool Playable => Kind == NoteKind.Normal;
-        public SNote Copy() => new(String, Fret, Midi, Kind, Finger);
+        public SNote Copy() => new(String, Fret, Midi, Kind, Finger) { Bend = Bend, Tech = Tech, SlideTo = SlideTo, GraceFret = GraceFret, Shift = Shift };
     }
 
     public class SEvent
@@ -37,6 +44,11 @@ namespace GuitarProGamer
         public bool StrokeAuto = true;                      // true = suggested by the rhythm; false = from the file
 
         public List<SNote> Playable() => Notes.Where(n => n.Kind == NoteKind.Normal).ToList();
+        /// <summary>Counts for the score: something to play that the chart does not mark as optional.</summary>
+        public bool Scored => Notes.Exists(n => n.Playable && !n.Tech.HasFlag(Tech.Ignore));
+        /// <summary>Every note can sound without a pick attack (hammer-on, pull-off, tap, slide destination).</summary>
+        public bool NoPick => Notes.Exists(n => n.Playable) && Notes.TrueForAll(n => !n.Playable || (n.Tech & Technique.NoPick) != 0);
+
         public SEvent Copy()
         {
             var e = new SEvent { Tick = Tick, Dur = Dur, Text = Text, Measure = Measure, Chord = Chord, Stroke = Stroke, StrokeAuto = StrokeAuto };
@@ -76,6 +88,7 @@ namespace GuitarProGamer
         public List<STrack> Tracks = new();
         public string AudioPath = "", CoverPath = "";              // only for songs converted from .psarc
         public double[] BeatTimes = Array.Empty<double>();         // second of the audio of each beat, from tick 960
+        public double CentOffset;                                  // the recording's tuning, in cents from A = 440
 
         public bool HasAudio => AudioPath != "" && BeatTimes.Length > 0;
 

@@ -13,7 +13,13 @@ namespace GuitarProGamer
         public bool Arrows = true, Strum = true, ShowChords = true, Fingers = true, ThickTop = true;
         public string Colors = "a";
         public double Zoom = 1.0;
-        public double FlashUntil;
+        double _impactTime = -10;
+        bool _failed;
+
+        internal static Color ComboColor(int combo) => GameSession.Multiplier(combo) switch
+        {
+            1 => UiSkin.Accent, 2 => new Color("#be8bff"), 3 => new Color("#ff60a4"), _ => UiSkin.Gold
+        };
 
         // --- geometry (world units)
         const double FW = 1.15;                 // width of a fret
@@ -44,12 +50,10 @@ namespace GuitarProGamer
         readonly List<CpuParticles3D> _bursts = new(); int _burstNext;
         CpuParticles3D _ambient;
         Font _numFont, _textFont;
-        int _fxSeen;
-        (int combo, double t) _mile = (0, -10);
         public int StringCount = 6; bool _camReady;
         double _lastNow;
 
-        class GemSlot { public Node3D Root; public MeshInstance3D Body, Sustain; public ShaderMaterial BodyMat, SusMat; public Label3D Num, Finger; }
+        class GemSlot { public Node3D Root; public MeshInstance3D Body, Sustain; public ShaderMaterial BodyMat, SusMat; public Label3D Num, Finger, Bend, Marks; }
         class EventSlot { public Node3D Root; public Label3D Chord, Stroke, Move; }
         class BeatSlot { public Node3D Root; public ShaderMaterial Mat; }
         class RingSlot { public MeshInstance3D M; public ShaderMaterial Mat; public double T0 = -10, Dur = 0.5; }
@@ -181,13 +185,19 @@ namespace GuitarProGamer
                 g.BodyMat = Mat("gem"); g.BodyMat.RenderPriority = 6;   // above the strings and fret wires of the hit plane
                 g.Body = new MeshInstance3D { Mesh = new QuadMesh { Size = new Vector2(1, 1) }, MaterialOverride = g.BodyMat };
                 g.Root.AddChild(g.Body);
-                g.SusMat = Mat("fade_glow"); g.SusMat.RenderPriority = 0;
-                g.Sustain = new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(1, 1, 1) }, MaterialOverride = g.SusMat };
+                g.SusMat = Mat("sustain");
+                g.SusMat.RenderPriority = 4;
+                g.SusMat.SetShaderParameter("fade_far", (float)Far);
+                g.Sustain = new MeshInstance3D { Mesh = new PlaneMesh { Size = Vector2.One }, MaterialOverride = g.SusMat };
                 g.Root.AddChild(g.Sustain);
                 g.Num = new Label3D { Font = _numFont, FontSize = 90, PixelSize = 0.0042f, OutlineSize = 16, Shaded = false, DoubleSided = true, Position = new Vector3(0, 0, 0.02f), RenderPriority = 8, OutlineRenderPriority = 7 };
                 g.Root.AddChild(g.Num);
                 g.Finger = new Label3D { Font = _numFont, FontSize = 70, PixelSize = 0.0034f, OutlineSize = 10, Shaded = false, DoubleSided = true, Modulate = Colors_White(1), RenderPriority = 8, OutlineRenderPriority = 7 };
                 g.Root.AddChild(g.Finger);
+                g.Bend = new Label3D { Font = _numFont, FontSize = 90, PixelSize = 0.0046f, OutlineSize = 14, Shaded = false, DoubleSided = true, RenderPriority = 8, OutlineRenderPriority = 7 };
+                g.Root.AddChild(g.Bend);
+                g.Marks = new Label3D { Font = _textFont, FontSize = 70, PixelSize = 0.0038f, OutlineSize = 12, Shaded = false, DoubleSided = true, RenderPriority = 8, OutlineRenderPriority = 7 };
+                g.Root.AddChild(g.Marks);
                 AddChild(g.Root); _gems.Add(g);
             }
             return _gems[i];
@@ -234,11 +244,17 @@ namespace GuitarProGamer
             UpdateCamera(tr, pos, dt);
             double halfW = HalfW();
             double cx = FretX(CamCenter);
-            double streak = Sess != null ? Math.Clamp(Sess.Combo / 40.0, 0.0, 1.0) : 0.0;
-            double fl = Math.Clamp((FlashUntil - now) / 0.35, 0.0, 1.0);
+            if (tr != null) RunFx(tr, pos, n, now, cx, zk);
+            int combo = Sess?.Combo ?? 0;
+            double streak = Math.Clamp(combo / 30.0, 0.0, 1.0);
+            float impact = (float)Math.Clamp(1 - (now - _impactTime) / .42, 0, 1);
+            float surge = Sess?.Milestone is FxEvent milestone ? (float)Math.Clamp(1 - (now - milestone.T) / 1.2, 0, 1) : 0;
             // backdrop energy
             _backMat.SetShaderParameter("energy", (float)(0.25 + 0.75 * streak));
-            _backMat.SetShaderParameter("pulse", (float)fl);
+            _backMat.SetShaderParameter("pulse", _failed ? 0f : impact);
+            _backMat.SetShaderParameter("miss", _failed ? impact : 0f);
+            _backMat.SetShaderParameter("surge", _failed ? 0f : surge);
+            _backMat.SetShaderParameter("accent", ComboColor(combo));
             _backdrop.Position = new Vector3((float)cx, 20, -80);
             const double nw = MaxFret * FW + .3, ncx = nw / 2;
             if (_style != (Colors, ThickTop, n))
@@ -254,9 +270,10 @@ namespace GuitarProGamer
             var used = new HashSet<int>();
             if (tr != null)
             {
-                int j0 = Player.BisectEvents(pos - 300); double lim = pos + 2600;
+                int j0 = Player.FirstStillSounding(pos - 300); double lim = pos + 2600;
                 for (int j = j0; j < tr.Events.Count && tr.Events[j].Tick <= lim; j++)
-                    foreach (var nt in tr.Events[j].Notes) if (nt.Fret > 0) used.Add(nt.Fret);
+                    if (tr.Events[j].Tick + tr.Events[j].Dur >= pos - 300)
+                        foreach (var nt in tr.Events[j].Notes) if (nt.Fret > 0) used.Add(nt.Fret);
             }
             float ka = (float)(1.0 - Math.Exp(-dt * 9.0));
             for (int f = 0; f <= MaxFret + 1; f++) _lit[f] += ((used.Contains(f) ? 1f : 0f) - _lit[f]) * ka;
@@ -302,7 +319,7 @@ namespace GuitarProGamer
                         gl.Position = new Vector3((float)ncx, (float)y, 0.03f);
                         gl.Scale = new Vector3((float)nw, (float)(0.14 + 0.3 * (1.0 - ga)), 1);
                         _glowMats[s - 1].SetShaderParameter("color", new Color(g.c, (float)ga));
-                        _glowMats[s - 1].SetShaderParameter("intensity", 2.2f);
+                        _glowMats[s - 1].SetShaderParameter("intensity", 1.45f);
                         _glowMats[s - 1].SetShaderParameter("edge_soft", 0.5f);
                         _glowMats[s - 1].SetShaderParameter("fade_near", 100f); _glowMats[s - 1].SetShaderParameter("fade_far", 200f);
                     }
@@ -333,8 +350,8 @@ namespace GuitarProGamer
                 }
             }
             // ------------------------------------------------ notes
-            double tLo = pos - 600, tHi = pos + HorizonTicks;
-            int i0 = Player.BisectEvents(tLo - 960.0);
+            double tHi = pos + HorizonTicks;
+            int i0 = Player.FirstStillSounding(pos - 0.6 / zk);
             if (Player.Waiting) i0 = Math.Min(i0, Player.Ei);
             int gi = 0, ei = 0;
             double lastLabelZ = 1e9; string lastChord = "";
@@ -344,30 +361,36 @@ namespace GuitarProGamer
                 var ev = evs[i];
                 if (ev.Tick > tHi || (Player.HasLoop && ev.Tick >= Player.Loop.b)) break;
                 if (Player.HasLoop && ev.Tick < Player.Loop.a) continue;
-                double z = -(ev.Tick - pos) * zk;
+                double z = (pos - ev.Tick) * zk;
                 Sess.Results.TryGetValue(i, out var res);
                 string grade = res?.Grade;
                 bool hit = grade != null && grade != "miss" && grade != "wrong";
                 bool isWait = Player.Waiting && i == Player.Ei;
-                if (isWait) z = Math.Min(z, 0);
-                double alpha = 1.0 - Sm((-z / Far - 0.54) / 0.43);
-                if (z > 0.05 && !isWait) alpha = Math.Clamp(1.0 - (z - 0.05) / 0.5, 0.0, 1.0);   // solid until it crosses the hit plane
-                if (z > 0.35 && res == null) alpha = 0;
-                if (hit && z > -0.05) continue;       // a hit note explodes into the effects at the hit plane
-                if (hit && z > -6) { alpha *= 0.35; }      // already-played upcoming notes (free play) dim
-                if (alpha <= 0.01) continue;
+                double approach = 1.0 - Sm((-z / Far - 0.54) / 0.43);
+                double alpha = approach;
+                if (z > 0.05) alpha = Math.Clamp(1.0 - (z - 0.05) / 0.5, 0.0, 1.0);
+                if ((z > 0.35 && res == null) || (hit && z > -0.05)) alpha = 0;
+                if (hit && z > -6) alpha *= 0.35;
                 if (grade == "miss") alpha *= 0.5;
-                // sustain-aware visibility: trail may still be visible after the head passed
+                bool showHead = alpha > 0.01;
+                // The end travels independently of the gem, even after a hit.
+                // Clip the played portion at the strings, not at the moving gem.
                 double dz = ev.Dur * zk;
-                if (z > 0.6 && !(res == null && z - dz < 0.6)) continue;
+                double nearZ = Math.Min(0, z - .18);
+                double farZ = Math.Max(-Far, z - dz);
+                bool slides = ev.Notes.Exists(q => q.SlideTo >= 0);
+                bool hasTail = dz > (slides ? .4 : 1.4) && nearZ > farZ && approach > .01;
+                if (!showHead && !hasTail) continue;
                 int pc = 0; int minS = 99, maxS = 0;
                 double minF = 99, maxF = 0;
                 foreach (var nt in ev.Notes)
                 {
                     if (nt.Kind == NoteKind.Normal) { pc++; minS = Math.Min(minS, nt.String); maxS = Math.Max(maxS, nt.String); if (nt.Fret > 0) { minF = Math.Min(minF, nt.Fret); maxF = Math.Max(maxF, nt.Fret); } }
                 }
+                if (!showHead && pc != 1) continue;
                 foreach (var nt in ev.Notes)
                 {
+                    if (!showHead && !nt.Playable) continue;
                     if (nt.Kind != NoteKind.Normal && nt.Kind != NoteKind.Tie && nt.Kind != NoteKind.Dead) continue;
                     double y = RowY(nt.String, n);
                     var c = StrCol(nt.String);
@@ -378,6 +401,19 @@ namespace GuitarProGamer
                     var g = Gem(gi++);
                     g.Root.Visible = true;
                     g.Root.Position = new Vector3((float)x, (float)y, (float)z);
+                    g.Sustain.Visible = hasTail && pc == 1 && nt.Playable;
+                    if (g.Sustain.Visible)
+                    {
+                        // a slide's tail runs diagonally to the fret it ends on
+                        double dx = nt.SlideTo >= 0 && !open ? FretX(nt.SlideTo) - x : 0, len = nearZ - farZ;
+                        g.Sustain.Rotation = new Vector3(0, (float)Math.Atan2(-dx, len), 0);
+                        g.Sustain.Scale = new Vector3(open ? .16f : .29f, 1, (float)Math.Sqrt(dx * dx + len * len));
+                        g.Sustain.Position = new Vector3((float)(dx / 2), 0, (float)((nearZ + farZ) / 2 - z));
+                        var tint = grade == "miss" ? new Color("#6b7080") : c;
+                        g.SusMat.SetShaderParameter("color", new Color(tint, (float)(.9 * approach)));
+                    }
+                    g.Body.Visible = showHead;
+                    if (!showHead) { g.Num.Hide(); g.Finger.Hide(); g.Bend.Hide(); g.Marks.Hide(); continue; }
                     double near = Math.Clamp(1.0 + z / 3.5, 0.0, 1.0);
                     // Keep the fret number facing the player and offset perspective as it travels.
                     double distance = Math.Clamp(-z / Far, 0.0, 1.0);
@@ -395,20 +431,9 @@ namespace GuitarProGamer
                     g.BodyMat.SetShaderParameter("pop", (float)(res == null ? near : 0.0));
                     g.BodyMat.SetShaderParameter("fade_far", (float)Far);
                     g.BodyMat.SetShaderParameter("hollow", nt.Kind == NoteKind.Tie ? 1f : 0f);
+                    g.BodyMat.SetShaderParameter("pending", isWait && Player.Holding && nt.Playable);
                     double pulse = isWait ? 1.15 + 0.25 * Math.Sin(now * 10.0) : 1.0;
                     g.BodyMat.SetShaderParameter("glow", (float)(pulse * (grade == "wrong" ? 1.4 : 1.0)));
-                    // sustain trail
-                    bool trail = pc == 1 && dz > 1.4 && nt.Kind == NoteKind.Normal;
-                    g.Sustain.Visible = trail;
-                    if (g.Sustain.Visible)
-                    {
-                        double len = dz - 0.25;
-                        g.Sustain.Scale = new Vector3((float)(open ? 0.12 : 0.26), 0.05f, (float)len);
-                        g.Sustain.Position = new Vector3(0, -(float)(gh * 0.35), -(float)(len / 2.0 + 0.18));
-                        g.SusMat.SetShaderParameter("color", new Color(c, (float)(0.5 * alpha)));
-                        g.SusMat.SetShaderParameter("intensity", 0.9f);
-                        g.SusMat.SetShaderParameter("fade_near", 2f); g.SusMat.SetShaderParameter("fade_far", (float)Far);
-                    }
                     // fret number
                     bool showNum = openSolo || Cfg.GetB("note_numbers", true);
                     g.Num.Visible = showNum && z > -Far * 0.8;
@@ -422,6 +447,26 @@ namespace GuitarProGamer
                             : openSolo ? .0039 * grow : .0065 * (1 + .5 * distance + .04 * near);
                         g.Num.PixelSize = (float)(fontScale * (nt.Fret >= 10 ? .85 : 1));
                     }
+                    g.Bend.Visible = nt.Bend > 0 && nt.Playable && z > -Far * 0.6;
+                    if (g.Bend.Visible)
+                    {
+                        g.Bend.Text = (nt.Tech.HasFlag(Tech.PreBend) ? "●" : "") + BendLabel(nt.Bend) + (nt.Tech.HasFlag(Tech.Release) ? "↓" : "");
+                        g.Bend.Modulate = new Color(UiSkin.Gold, (float)alpha);
+                        g.Bend.OutlineModulate = new Color(0, 0, 0, (float)alpha);
+                        // beside the gem in chords (rows are tight), above it for single notes
+                        g.Bend.Position = pc > 1 ? new Vector3((float)(.5 * w + .14), 0, .05f) : new Vector3(0, (float)(.5 * gh * grow + .13), .05f);
+                    }
+                    string marks = Technique.Marks(nt);
+                    g.Marks.Visible = marks != "" && z > -Far * 0.6;
+                    if (g.Marks.Visible)
+                    {
+                        g.Marks.Text = marks;
+                        g.Marks.Modulate = new Color(UiSkin.Cyan, (float)alpha);
+                        g.Marks.OutlineModulate = new Color(0, 0, 0, (float)alpha);
+                        // to the right of the gem; past the bend label in chords
+                        g.Marks.HorizontalAlignment = HorizontalAlignment.Left;
+                        g.Marks.Position = new Vector3((float)(.5 * w * grow + .06 + (pc > 1 && nt.Bend > 0 ? .34 : 0)), 0, .05f);
+                    }
                     bool fing = pc == 1 && Fingers && nt.Finger > 0 && nt.Kind == NoteKind.Normal && !open && z > -Far * 0.5;
                     g.Finger.Visible = fing;
                     if (fing)
@@ -432,6 +477,7 @@ namespace GuitarProGamer
                         g.Finger.Position = new Vector3((float)(-.5 * w * grow - .06), (float)(.43 * gh * grow), .05f);
                     }
                 }
+                if (!showHead) continue;
                 // chord labels
                 if (pc >= 2)
                 {
@@ -481,9 +527,6 @@ namespace GuitarProGamer
                 }
             }
             HideFrom(gi, ei, bi, 0);
-            // ------------------------------------------------ effects
-            RunFx(tr, pos, n, now, cx, zk);
-            // combo milestone is rendered by the HUD
         }
 
         void HideFrom(int gi, int ei, int bi, int _)
@@ -541,20 +584,26 @@ namespace GuitarProGamer
         void RunFx(STrack tr, double pos, int n, double now, double cx, double zk)
         {
             if (Sess == null) return;
-            if (Sess.Fx.Count < _fxSeen) _fxSeen = 0;
-            while (_fxSeen < Sess.Fx.Count)
+            foreach (var f in Sess.Fx)
             {
-                var f = Sess.Fx[_fxSeen++];
-                if (now - f.T > 0.6) continue;
-                if (f.Restart) { foreach (var r in _rings) r.T0 = -10; _glow.Clear(); }
-                else if (f.Milestone > 0) { _mile = (f.Milestone, now); SpawnRing(new Vector3((float)cx, 1.0f, 0.1f), UiSkin.Gold, 5.5f, 0.8); }
-                else if (f.Idx < tr.Events.Count)
+                if (f.Restart)
                 {
-                    var ev = tr.Events[f.Idx];
-                    double evz = f.Free ? -(ev.Tick - pos) * zk : 0.0;
-                    SpawnHit(ev, f.Grade, now, n, evz);
+                    foreach (var r in _rings) r.T0 = -10;
+                    foreach (var b in _bursts) b.Visible = false;
+                    _glow.Clear();
+                    _impactTime = -10;
+                    continue;
                 }
+                if (now - f.T > .6 || f.Idx < 0 || f.Idx >= tr.Events.Count) continue;
+                _impactTime = f.T;
+                _failed = f.Grade is "miss" or "wrong";
+                if (f == Sess.Milestone)
+                    SpawnRing(new Vector3((float)cx, 1.0f, .1f), new Color(ComboColor(f.Combo), .7f), 5.5f, .8);
+                var ev = tr.Events[f.Idx];
+                double evz = f.Free ? -(ev.Tick - pos) * zk : 0.0;
+                SpawnHit(ev, f, now, n, evz);
             }
+            Sess.Fx.Clear();
             foreach (var r in _rings)
             {
                 double ag = (now - r.T0) / r.Dur;
@@ -571,38 +620,52 @@ namespace GuitarProGamer
             return p;
         }
 
-        public double MilestoneAge(double now) => now - _mile.t;
-        public int MilestoneCombo => _mile.combo;
-
-        void SpawnRing(Vector3 p, Color c, float size, double dur)
+        void SpawnRing(Vector3 p, Color c, float size, double dur, bool broken = false)
         {
             var r = _rings[_ringNext]; _ringNext = (_ringNext + 1) % _rings.Count;
             r.M.Position = p; r.M.Scale = new Vector3(size / 2.2f, size / 2.2f, 1);
             r.Mat.SetShaderParameter("color", c); r.Mat.SetShaderParameter("progress", 0f);
+            r.Mat.SetShaderParameter("broken", broken);
             r.T0 = Time.GetTicksMsec() / 1000.0; r.Dur = dur; r.M.Visible = true;
         }
 
-        void SpawnHit(SEvent ev, string grade, double now, int n, double z)
+        /// <summary>Bends are named in tones, as in tablature: 2 semitones = "1" (full), 1 = "½".</summary>
+        internal static string BendLabel(double semitones)
         {
-            var gcol = GameSession.Grades[grade].Color;
+            int quarters = Math.Max(1, (int)Math.Round(semitones * 2));    // a tone has four quarter tones
+            string part = (quarters % 4) switch { 1 => "¼", 2 => "½", 3 => "¾", _ => "" };
+            return "↑" + (quarters >= 4 ? (quarters / 4).ToString() : "") + part;
+        }
+
+        void SpawnHit(SEvent ev, FxEvent fx, double now, int n, double z)
+        {
+            string grade = fx.Grade;
             bool good = grade is "perfect" or "good" or "ok";
+            int level = GameSession.Multiplier(fx.Combo) - 1;
+            var gcol = good ? GameSession.Grades[grade].Color : UiSkin.Red;
+            var accent = ComboColor(fx.Combo);
             double cx = FretX(CamCenter);
             double openX = OpenX(cx, HalfW(), ev.Notes.Count(note => note.Kind == NoteKind.Normal) == 1);
-            foreach (var nt in ev.Playable())
+            var notes = ev.Playable();
+            // Adjacent strings overlap in projection. Keep the sum of additive flares in check.
+            float opacity = good ? 1f / MathF.Sqrt(Math.Max(1, notes.Count)) : 1f;
+            foreach (var nt in notes)
             {
                 double y = RowY(nt.String, n);
                 double x = nt.Fret == 0 ? openX : FretX(nt.Fret);
                 var sc = StrCol(nt.String);
-                _glow[nt.String] = (now, good ? gcol : UiSkin.Red);
+                _glow[nt.String] = (now, gcol);
                 var p = new Vector3((float)x, (float)y, (float)z + 0.1f);
-                float size = grade switch { "perfect" => 2.0f, "good" => 1.7f, "ok" => 1.3f, "wrong" => 1.2f, _ => 0f };
-                if (size > 0) SpawnRing(p, gcol, size, 0.5);
-                if (grade == "perfect") SpawnRing(p, Colors_White(1), size * 0.6f, 0.32);
-                if (grade == "miss") continue;
+                float size = grade switch { "perfect" => 2.2f, "good" => 1.8f, "ok" => 1.4f, "wrong" => 1.9f, _ => 1.5f };
+                SpawnRing(p, new Color(gcol, opacity), size + level * .22f, .5, !good);
+                if (grade == "perfect") SpawnRing(p, new Color(accent.Lightened(.5f), opacity * .75f), size * .65f, .32);
                 var b = _bursts[_burstNext]; _burstNext = (_burstNext + 1) % _bursts.Count;
-                b.Position = p;
-                b.Amount = grade switch { "perfect" => 16, "good" => 10, "ok" => 6, _ => 7 };
-                b.Color = good ? (GD.Randf() < 0.5f ? gcol : sc) : new Color("#ff4d5e");
+                b.Visible = true; b.Position = p;
+                b.Amount = level * 4 + (grade switch { "perfect" => 18, "good" => 11, "ok" => 6, "wrong" => 10, _ => 5 });
+                b.Color = good ? sc.Lerp(accent, .25f + level * .2f).Lightened(.25f) : UiSkin.Red;
+                b.Direction = good ? new Vector3(0, 1, .2f) : new Vector3(0, -.7f, 1);
+                b.Spread = good ? 62 : 45;
+                b.InitialVelocityMax = good ? 5.5f + level : 4;
                 b.Restart(); b.Emitting = true;
             }
         }

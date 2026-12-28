@@ -59,74 +59,103 @@ namespace GuitarProGamer
             return s;
         }
 
-        public static Theme MakeTheme()
+        public static Theme MakeTheme(bool menus = false)
         {
-            var t = new Theme { DefaultFont = MainFont, DefaultFontSize = 15 };
-            t.SetColor("font_color", "Label", Text);
+            Color accent = menus ? Stage.Mint : Accent, text = menus ? Stage.Paper : Text,
+                dim = menus ? Stage.Muted : Dim, field = menus ? Stage.Field : Field,
+                border = menus ? Stage.Rule : Border, bg = menus ? Stage.Well : Bg2,
+                panel = menus ? Stage.Surface : Panel, solid = menus ? Stage.Surface : PanelSolid;
+            int corner = menus ? 3 : 10;
+            var t = new Theme { DefaultFont = menus ? Stage.Body : MainFont, DefaultFontSize = 15 };
+            t.SetColor("font_color", "Label", text);
             foreach (var cls in new[] { "Button", "OptionButton", "MenuButton" })
             {
-                t.SetStylebox("normal", cls, Box(Field, Border));
-                t.SetStylebox("hover", cls, Box(Field.Lightened(0.1f), Accent));
-                t.SetStylebox("pressed", cls, Box(Accent, Accent));
-                t.SetStylebox("disabled", cls, Box(Field.Darkened(0.3f), Border.Darkened(0.3f)));
-                t.SetStylebox("focus", cls, Box(new Color(0, 0, 0, 0), Accent, 10, 2));
-                t.SetColor("font_color", cls, Text);
+                t.SetStylebox("normal", cls, Box(field, border, corner));
+                t.SetStylebox("hover", cls, Box(field.Lightened(0.1f), accent, corner));
+                t.SetStylebox("pressed", cls, Box(accent, accent, corner));
+                t.SetStylebox("disabled", cls, Box(field.Darkened(0.3f), border.Darkened(0.3f), corner));
+                t.SetStylebox("focus", cls, Box(new Color(0, 0, 0, 0), accent, corner, 2));
+                t.SetColor("font_color", cls, text);
                 t.SetColor("font_hover_color", cls, Colors.White);
                 t.SetColor("font_pressed_color", cls, new Color("#04121a"));
-                t.SetColor("font_disabled_color", cls, Dim);
-                t.SetColor("icon_normal_color", cls, Text);
+                t.SetColor("font_disabled_color", cls, dim);
+                t.SetColor("icon_normal_color", cls, text);
                 t.SetColor("icon_hover_color", cls, Colors.White);
                 t.SetColor("icon_pressed_color", cls, new Color("#04121a"));
             }
-            t.SetStylebox("hover_pressed", "Button", Box(Accent.Lightened(0.15f), Accent));
+            t.SetStylebox("hover_pressed", "Button", Box(accent.Lightened(0.15f), accent, corner));
             t.SetColor("font_hover_pressed_color", "Button", new Color("#04121a"));
             foreach (var sb in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled", "focus" })
                 t.SetStylebox(sb, "CheckBox", new StyleBoxEmpty());
             foreach (var c in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color" })
-                t.SetColor(c, "CheckBox", c.Contains("hover") ? Colors.White : Text);
-            t.SetStylebox("normal", "LineEdit", Box(Bg2, Border));
-            t.SetStylebox("focus", "LineEdit", Box(Bg2, Accent));
-            t.SetColor("font_color", "LineEdit", Text);
-            t.SetStylebox("panel", "PanelContainer", Box(Panel, Border, 14, 1, new Vector4(14, 12, 14, 12)));
-            t.SetStylebox("panel", "Panel", Box(Panel, Border, 14));
-            t.SetStylebox("panel", "PopupMenu", Box(PanelSolid, Accent, 8, 1, new Vector4(6, 4, 6, 4)));
-            t.SetStylebox("hover", "PopupMenu", Box(Accent.Darkened(0.55f), null, 6));
-            t.SetColor("font_color", "PopupMenu", Text);
+                t.SetColor(c, "CheckBox", c.Contains("hover") ? Colors.White : text);
+            t.SetStylebox("normal", "LineEdit", Box(bg, border, corner));
+            t.SetStylebox("focus", "LineEdit", Box(bg, accent, corner));
+            t.SetColor("font_color", "LineEdit", text);
+            t.SetStylebox("panel", "PanelContainer", Box(panel, border, 14, 1, new Vector4(14, 12, 14, 12)));
+            t.SetStylebox("panel", "Panel", Box(panel, border, 14));
+            t.SetStylebox("panel", "PopupMenu", Box(solid, accent, 8, 1, new Vector4(6, 4, 6, 4)));
+            t.SetStylebox("hover", "PopupMenu", Box(accent.Darkened(0.55f), null, 6));
+            t.SetColor("font_color", "PopupMenu", text);
             t.SetColor("font_hover_color", "PopupMenu", Colors.White);
-            var track = Box(Bg2, Border, 5, 1, new Vector4(0, 0, 0, 0)); track.ContentMarginTop = 3; track.ContentMarginBottom = 3;
+            var track = Box(bg, border, 5, 1, new Vector4(0, 0, 0, 0)); track.ContentMarginTop = 3; track.ContentMarginBottom = 3;
             t.SetStylebox("slider", "HSlider", track);
-            t.SetStylebox("grabber_area", "HSlider", Box(Accent.Darkened(0.2f), null, 5, 0, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("grabber_area_highlight", "HSlider", Box(Accent, null, 5, 0, new Vector4(0, 0, 0, 0)));
-            var vtrack = Box(Bg2, Border, 5, 1, new Vector4(0, 0, 0, 0)); vtrack.ContentMarginLeft = 3; vtrack.ContentMarginRight = 3;
+            t.SetStylebox("grabber_area", "HSlider", Box(accent.Darkened(0.2f), null, 5, 0, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("grabber_area_highlight", "HSlider", Box(accent, null, 5, 0, new Vector4(0, 0, 0, 0)));
+            var vtrack = Box(bg, border, 5, 1, new Vector4(0, 0, 0, 0)); vtrack.ContentMarginLeft = 3; vtrack.ContentMarginRight = 3;
             t.SetStylebox("slider", "VSlider", vtrack);
-            t.SetStylebox("grabber_area", "VSlider", Box(Accent.Darkened(0.2f), null, 5, 0, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("grabber_area_highlight", "VSlider", Box(Accent, null, 5, 0, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("background", "ProgressBar", Box(Bg2, Border, 7, 1, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("fill", "ProgressBar", Box(Accent, null, 7, 0, new Vector4(0, 0, 0, 0)));
-            t.SetColor("font_color", "ProgressBar", Text);
-            t.SetStylebox("scroll", "VScrollBar", Box(Bg2, null, 4, 0, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("grabber", "VScrollBar", Box(Border, null, 4, 0, new Vector4(0, 0, 0, 0)));
-            t.SetStylebox("panel", "ItemList", Box(Bg2, Border, 10, 1, new Vector4(6, 6, 6, 6)));
-            t.SetColor("font_color", "ItemList", Text);
+            t.SetStylebox("grabber_area", "VSlider", Box(accent.Darkened(0.2f), null, 5, 0, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("grabber_area_highlight", "VSlider", Box(accent, null, 5, 0, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("background", "ProgressBar", Box(bg, border, 7, 1, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("fill", "ProgressBar", Box(accent, null, 7, 0, new Vector4(0, 0, 0, 0)));
+            t.SetColor("font_color", "ProgressBar", text);
+            t.SetStylebox("scroll", "VScrollBar", Box(bg, null, 4, 0, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("grabber", "VScrollBar", Box(border, null, 4, 0, new Vector4(0, 0, 0, 0)));
+            t.SetStylebox("panel", "ItemList", Box(bg, border, 10, 1, new Vector4(6, 6, 6, 6)));
+            t.SetColor("font_color", "ItemList", text);
             t.SetColor("font_selected_color", "ItemList", Colors.White);
-            t.SetStylebox("selected", "ItemList", Box(Accent.Darkened(0.45f), Accent, 8, 1, new Vector4(4, 2, 4, 2)));
-            t.SetStylebox("selected_focus", "ItemList", Box(Accent.Darkened(0.4f), Accent, 8, 1, new Vector4(4, 2, 4, 2)));
+            t.SetStylebox("selected", "ItemList", Box(accent.Darkened(0.45f), accent, 8, 1, new Vector4(4, 2, 4, 2)));
+            t.SetStylebox("selected_focus", "ItemList", Box(accent.Darkened(0.4f), accent, 8, 1, new Vector4(4, 2, 4, 2)));
             t.SetConstant("v_separation", "ItemList", 6);
-            t.SetStylebox("panel", "Tree", Box(Bg2, Border, 10, 1, new Vector4(6, 6, 6, 6)));
+            t.SetStylebox("panel", "Tree", Box(bg, border, 10, 1, new Vector4(6, 6, 6, 6)));
             t.SetStylebox("focus", "Tree", new StyleBoxEmpty());
-            t.SetStylebox("selected", "Tree", Box(Accent.Darkened(0.5f), null, 6, 0, new Vector4(4, 2, 4, 2)));
-            t.SetStylebox("selected_focus", "Tree", Box(Accent.Darkened(0.4f), null, 6, 0, new Vector4(4, 2, 4, 2)));
-            t.SetStylebox("hovered", "Tree", Box(Field, null, 6, 0, new Vector4(4, 2, 4, 2)));
+            t.SetStylebox("selected", "Tree", Box(accent.Darkened(0.5f), null, 6, 0, new Vector4(4, 2, 4, 2)));
+            t.SetStylebox("selected_focus", "Tree", Box(accent.Darkened(0.4f), null, 6, 0, new Vector4(4, 2, 4, 2)));
+            t.SetStylebox("hovered", "Tree", Box(field, null, 6, 0, new Vector4(4, 2, 4, 2)));
             foreach (var sb in new[] { "title_button_normal", "title_button_hover", "title_button_pressed" })
-                t.SetStylebox(sb, "Tree", Box(sb.EndsWith("normal") ? PanelSolid : Field, null, 6, 0, new Vector4(8, 6, 8, 6)));
-            t.SetColor("title_button_color", "Tree", Dim);
-            t.SetColor("font_color", "Tree", Text);
+                t.SetStylebox(sb, "Tree", Box(sb.EndsWith("normal") ? solid : field, null, 6, 0, new Vector4(8, 6, 8, 6)));
+            t.SetColor("title_button_color", "Tree", dim);
+            t.SetColor("font_color", "Tree", text);
             t.SetColor("font_selected_color", "Tree", Colors.White);
             t.SetColor("guide_color", "Tree", new Color(1, 1, 1, 0.04f));
             t.SetConstant("v_separation", "Tree", 7);
             t.SetConstant("draw_guides", "Tree", 1);
             t.SetFontSize("font_size", "Tree", 15);
             t.SetFontSize("title_button_font_size", "Tree", 12);
+            if (menus)
+            {
+                t.SetIcon("checked", "CheckBox", Icon("check"));
+                t.SetIcon("unchecked", "CheckBox", Icon("unchecked"));
+                t.SetConstant("h_separation", "CheckBox", 8);
+                foreach (string state in new[] { "grabber", "grabber_highlight" })
+                {
+                    t.SetIcon(state, "HSlider", Icon("handle"));
+                    t.SetIcon(state, "VSlider", Icon("fader"));
+                }
+                t.SetStylebox("focus", "CheckBox", Box(Colors.Transparent, Stage.Paper, 3, 1, Vector4.Zero));
+                t.SetStylebox("separator", "HSeparator", new StyleBoxLine { Color = border, Thickness = 1 });
+                t.SetColor("font_placeholder_color", "LineEdit", dim);
+                t.SetColor("caret_color", "LineEdit", accent);
+                t.SetStylebox("panel", "PanelContainer", Stage.Panel(new Vector4(14, 12, 14, 12)));
+                foreach (var cls in new[] { "Button", "MenuButton", "OptionButton" })
+                {
+                    t.SetColor("font_focus_color", cls, text);
+                    t.SetColor("icon_normal_color", cls, accent);
+                    var focus = Box(Colors.Transparent, Stage.Paper, corner, 2);
+                    focus.SetExpandMarginAll(2);
+                    t.SetStylebox("focus", cls, focus);
+                }
+            }
             return t;
         }
 
@@ -183,19 +212,6 @@ namespace GuitarProGamer
         public static HSlider Slider(double min, double max, double val, double step = 1, int w = 160)
         {
             return new HSlider { MinValue = min, MaxValue = max, Value = val, Step = step, CustomMinimumSize = new Vector2(w, 22), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        }
-
-        public static ColorRect Gradient(Color a, Color b) => new() { Color = a };
-
-        /// <summary>Full-screen animated aurora background.</summary>
-        public static ColorRect Aurora(float energy = 0.5f)
-        {
-            var r = new ColorRect { Color = Colors.Black, MouseFilter = Control.MouseFilterEnum.Ignore };
-            r.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-            var m = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/aurora.gdshader") };
-            m.SetShaderParameter("energy", energy);
-            r.Material = m;
-            return r;
         }
 
         public static string Stars(int n) => new string('★', n) + new string('☆', 3 - n);

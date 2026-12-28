@@ -7,9 +7,10 @@ using System.Xml;
 
 namespace GuitarProGamer
 {
-    public class RsNote { public double Time, Sustain; public int String, Fret; public bool Mute; }
-    public class RsChordNote { public int String, Fret, LeftHand; public double Sustain; public bool Mute; }
-    public class RsChord { public double Time; public int Id; public string Strum = ""; public List<RsChordNote> Notes = new(); }
+    /// <summary>LinkNext: the following note on this string carries on from this one without a new pick.</summary>
+    public class RsNote { public double Time, Sustain, Bend; public int String, Fret, SlideTo = -1; public bool Mute, LinkNext; public Tech Tech; }
+    public class RsChordNote { public int String, Fret, LeftHand = -1, SlideTo = -1; public double Sustain, Bend; public bool Mute, LinkNext; public Tech Tech; }
+    public class RsChord { public double Time; public int Id; public string Strum = ""; public List<RsChordNote> Notes = new(); public Tech Tech; public bool Mute, LinkNext; }
     public class RsLevel { public List<RsNote> Notes = new(); public List<RsChord> Chords = new(); }
     public class RsPhraseIter { public double Time; public int Phrase; public List<int> Hero = new(); }
     public class RsTemplate { public string Name = "", Display = ""; public int[] Frets = new int[6], Fingers = new int[6]; }
@@ -27,6 +28,19 @@ namespace GuitarProGamer
         public List<RsTemplate> Templates = new();
         public SortedDictionary<int, RsLevel> Levels = new();
         public bool Bass;
+        public double CentOffset;
+    }
+
+    static class Bends
+    {
+        public static Tech Shape(double noteTime, double max, List<(double time, double step)> points)
+        {
+            if (max <= 0 || points.Count == 0) return Tech.None;
+            var t = Tech.None;
+            if (points[0].time <= noteTime + 0.02 && points[0].step >= max - 0.25) t |= Tech.PreBend;
+            if (points[^1].step <= max - 0.5) t |= Tech.Release;
+            return t;
+        }
     }
 
     public static class RsArrangement
@@ -38,6 +52,18 @@ namespace GuitarProGamer
         }
         static string S(XmlReader x, string a) => x.GetAttribute(a) ?? "";
 
+        static (Tech tech, int slideTo) Techniques(XmlReader x)
+        {
+            Tech t = Tech.None;
+            void Add(string attr, Tech flag) { if (F(x, attr) > 0) t |= flag; }
+            Add("hammerOn", Tech.HammerOn); Add("pullOff", Tech.PullOff); Add("palmMute", Tech.PalmMute); Add("vibrato", Tech.Vibrato);
+            Add("tremolo", Tech.Tremolo); Add("harmonic", Tech.Harmonic); Add("harmonicPinch", Tech.PinchHarmonic); Add("tap", Tech.Tap);
+            Add("slap", Tech.Slap); Add("pluck", Tech.Pop); Add("accent", Tech.Accent); Add("ignore", Tech.Ignore);
+            int slide = (int)F(x, "slideTo", -1), unpitched = (int)F(x, "slideUnpitchTo", -1);
+            if (slide >= 0) return (t | Tech.Slide, slide);
+            return unpitched >= 0 ? (t | Tech.SlideOut, unpitched) : (t, -1);
+        }
+
         public static (RsData data, string error) Parse(byte[] bytes, Action<double> progress = null)
         {
             var d = new RsData();
@@ -48,6 +74,21 @@ namespace GuitarProGamer
                 using var x = XmlReader.Create(ms, settings);
                 var stack = new Stack<string>();
                 RsLevel curLevel = null; RsChord curChord = null; RsPhraseIter curIter = null;
+                RsNote curNote = null; RsChordNote curChordNote = null;
+                Tech chordTech = Tech.None; bool chordMute = false, chordLink = false;
+                // the points of a bend: one that starts high was bent before picking; one that ends low is let go
+                var points = new List<(double time, double step)>();
+                void CloseBend()
+                {
+                    if (points.Count > 0 && (curNote != null || curChordNote != null))
+                    {
+                        double time = curNote?.Time ?? curChord.Time, max = 0;
+                        foreach (var p in points) max = Math.Max(max, p.step);
+                        var shape = Bends.Shape(time, max, points);
+                        if (curNote != null) curNote.Tech |= shape; else curChordNote.Tech |= shape;
+                    }
+                    points.Clear();
+                }
                 int nNodes = 0;
                 bool advance = true;
                 while (true)
@@ -108,17 +149,31 @@ namespace GuitarProGamer
                                 break;
                             case "note":
                                 if (parent == "notes" && curLevel != null)
-                                    curLevel.Notes.Add(new RsNote { Time = F(x, "time"), String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), Mute = F(x, "mute") > 0.5 });
+                                {
+                                    var (tech, slideTo) = Techniques(x);
+                                    var note = new RsNote { Time = F(x, "time"), String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), Bend = F(x, "bend"), Mute = F(x, "mute") > 0.5, Tech = tech, SlideTo = slideTo, LinkNext = F(x, "linkNext") > 0 };
+                                    curLevel.Notes.Add(note);
+                                    curNote = empty ? null : note;
+                                }
                                 break;
+                            case "bendValue": points.Add((F(x, "time"), F(x, "step"))); break;
                             case "chord":
                                 if (parent == "chords" && curLevel != null)
                                 {
                                     curChord = new RsChord { Time = F(x, "time"), Id = (int)F(x, "chordId"), Strum = S(x, "strum") };
+                                    chordTech = Techniques(x).tech; chordMute = F(x, "fretHandMute") > 0 || F(x, "mute") > 0; chordLink = F(x, "linkNext") > 0;
+                                    curChord.Tech = chordTech; curChord.Mute = chordMute; curChord.LinkNext = chordLink;
                                     curLevel.Chords.Add(curChord);
                                 }
                                 break;
                             case "chordNote":
-                                curChord?.Notes.Add(new RsChordNote { String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), LeftHand = (int)F(x, "leftHand", -1), Mute = F(x, "mute") > 0.5 });
+                                if (curChord != null)
+                                {
+                                    var (tech, slideTo) = Techniques(x);
+                                    var note = new RsChordNote { String = (int)F(x, "string"), Fret = (int)F(x, "fret"), Sustain = F(x, "sustain"), LeftHand = (int)F(x, "leftHand", -1), Bend = F(x, "bend"), Mute = chordMute || F(x, "mute") > 0.5, Tech = chordTech | tech, SlideTo = slideTo, LinkNext = chordLink || F(x, "linkNext") > 0 };
+                                    curChord.Notes.Add(note);
+                                    curChordNote = empty ? null : note;
+                                }
                                 break;
                         }
                         if (!empty) stack.Push(nm);
@@ -127,6 +182,7 @@ namespace GuitarProGamer
                     {
                         string en = x.Name;
                         if (stack.Count > 0 && stack.Peek() == en) stack.Pop();
+                        if (en is "note" or "chordNote") { CloseBend(); curNote = null; curChordNote = null; }
                         if (en == "chord") curChord = null;
                         else if (en == "phraseIteration") curIter = null;
                         else if (en == "level") curLevel = null;

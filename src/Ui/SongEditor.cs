@@ -22,7 +22,7 @@ namespace GuitarProGamer
 
         void Build()
         {
-            AddChild(UiSkin.Aurora(0.2f));
+            AddChild(Stage.Backdrop(.84f));
             var margin = new MarginContainer(); margin.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             foreach (var s in new[] { "left", "right", "top", "bottom" }) margin.AddThemeConstantOverride("margin_" + s, 24);
             AddChild(margin);
@@ -31,7 +31,8 @@ namespace GuitarProGamer
             // ---------- header: song data and saving
             var head = UiSkin.Row();
             head.AddChild(UiSkin.Btn(I18n.T("← Back"), () => RequestBack()));
-            head.AddChild(UiSkin.Lbl(I18n.T("EDITOR"), 26, UiSkin.Accent));
+            head.AddChild(Stage.Mark(40));
+            head.AddChild(Stage.Heading(I18n.T("EDITOR"), 34));
             _title = new LineEdit { PlaceholderText = I18n.T("Title"), CustomMinimumSize = new Vector2(240, 38), SizeFlagsHorizontal = SizeFlags.ExpandFill };
             _artist = new LineEdit { PlaceholderText = I18n.T("Artist"), CustomMinimumSize = new Vector2(180, 38), SizeFlagsHorizontal = SizeFlags.ExpandFill };
             _title.TextChanged += t => { if (!_filling && Song != null) { Song.Title = t; MarkDirty(); } };
@@ -41,29 +42,33 @@ namespace GuitarProGamer
             _track = new OptionButton { FocusMode = FocusModeEnum.None, FitToLongestItem = false, ClipText = true, CustomMinimumSize = new Vector2(230, 38) };
             _track.ItemSelected += i => SetTrack((int)i);
             head.AddChild(_track);
-            head.AddChild(UiSkin.Btn(I18n.T("Save"), () => Save(), "save").With(b => b.TooltipText = "Ctrl+S"));
+            var save = UiSkin.Btn(I18n.T("Save"), () => Save(), "save");
+            save.TooltipText = "Ctrl+S";
+            Stage.ActionStyle(save, 20);
+            head.AddChild(save);
             root.AddChild(head);
 
             // ---------- tools
             var tools = UiSkin.Row();
             _playBtn = UiSkin.IconBtn("play", I18n.T("Play from the cursor / stop (Space)"), TogglePlay, false, 56, 38);
+            Stage.ActionStyle(_playBtn, 19);
             tools.AddChild(_playBtn);
             _undoBtn = UiSkin.Btn(I18n.T("Undo"), Undo); _undoBtn.TooltipText = "Ctrl+Z";
             _redoBtn = UiSkin.Btn(I18n.T("Redo"), Redo); _redoBtn.TooltipText = "Ctrl+Y";
             tools.AddChild(_undoBtn); tools.AddChild(_redoBtn);
-            tools.AddChild(UiSkin.Lbl(I18n.T("Grid"), 13, UiSkin.Dim));
+            tools.AddChild(UiSkin.Lbl(I18n.T("Grid"), 13, Stage.Muted));
             _snap = new OptionButton { FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(120, 36) };
             foreach (var g in Grids) _snap.AddItem(I18n.T(g.name));
             _snap.Select(1);
             _snap.ItemSelected += i => { Grid = Grids[(int)i].ticks; CurTick = SongEdit.Snap(Tr, CurTick, Grid); };
             tools.AddChild(_snap);
-            tools.AddChild(UiSkin.Lbl(I18n.T("Zoom"), 13, UiSkin.Dim));
+            tools.AddChild(UiSkin.Lbl(I18n.T("Zoom"), 13, Stage.Muted));
             var zoom = UiSkin.Slider(0.03, 0.4, 0.125, 0.005, 130);
             zoom.Value = 0.1;      // (set after the step: a value given before it is rounded to whole numbers)
             zoom.FocusMode = FocusModeEnum.None;
             zoom.ValueChanged += v => _canvas.SetZoom(v);
             tools.AddChild(zoom);
-            tools.AddChild(UiSkin.Lbl(I18n.T("Tempo"), 13, UiSkin.Dim));
+            tools.AddChild(UiSkin.Lbl(I18n.T("Tempo"), 13, Stage.Muted));
             _bpm = new SpinBox { MinValue = 20, MaxValue = 400, Step = 0.01, Value = 120, CustomMinimumSize = new Vector2(104, 0), TooltipText = I18n.T("Beats per minute. Changing it gives the whole song one constant tempo.") };
             _bpm.ValueChanged += v => { if (!_filling && Song != null) { SongEdit.SetBpm(Song, v); MarkDirty(); } };
             tools.AddChild(_bpm);
@@ -74,11 +79,11 @@ namespace GuitarProGamer
             }));
             tools.AddChild(UiSkin.Spacer());
             tools.AddChild(UiSkin.Btn(I18n.T("♪ Audio…"), () => app.Dialogs.AudioSync.Open()).With(b => b.TooltipText = I18n.T("Add music to the song and line it up with the bars")));
-            root.AddChild(tools);
+            root.AddChild(Stage.Group(tools));
 
             // ---------- tablature
             var panel = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-            panel.AddThemeStyleboxOverride("panel", UiSkin.Box(new Color(0.03f, 0.045f, 0.1f, 0.94f), UiSkin.Border, 12, 1, new Vector4(4, 4, 4, 4)));
+            panel.AddThemeStyleboxOverride("panel", Stage.Panel(new Vector4(8, 8, 8, 8)));
             root.AddChild(panel);
             var pcol = UiSkin.Col(2); panel.AddChild(pcol);
             _canvas = new TabCanvas(this, app) { SizeFlagsVertical = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.All };
@@ -87,12 +92,12 @@ namespace GuitarProGamer
             _scroll.ValueChanged += v => { if (!_filling) _canvas.ScrollTick = v; };
             pcol.AddChild(_scroll);
 
-            _info = UiSkin.Lbl("", 14, UiSkin.Text);
-            _status = UiSkin.Lbl("", 13, UiSkin.Dim); _status.ClipText = true;
+            _info = UiSkin.Lbl("", 14, Stage.Paper);
+            _status = UiSkin.Lbl("", 13, Stage.Muted); _status.ClipText = true;
             root.AddChild(_info); root.AddChild(_status);
-            var help = UiSkin.Lbl(I18n.T("Click: place the cursor · 0–9: write the fret · Del: delete · drag: move a note · Shift+arrows: move it · + −: fret · [ ]: length · X: muted · T: tied · Ctrl+C / Ctrl+V: copy / paste the bar · wheel: scroll · Ctrl+wheel: zoom"), 12, UiSkin.Dim);
+            var help = UiSkin.Lbl(I18n.T("Click: place the cursor · 0–9: write the fret · Del: delete · drag: move a note · Shift+arrows: move it · + −: fret · [ ]: length · X: muted · T: tied · Ctrl+C / Ctrl+V: copy / paste the bar · wheel: scroll · Ctrl+wheel: zoom"), 12, Stage.Muted);
             help.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            root.AddChild(help);
+            root.AddChild(Stage.Group(help));
 
             _leave = new ConfirmationDialog { Title = I18n.T("Unsaved changes"), DialogText = I18n.T("The song has changes that are not saved."), OkButtonText = I18n.T("Save"), CancelButtonText = I18n.T("Keep editing") };
             _leave.AddButton(I18n.T("Discard"), true, "discard");
@@ -177,7 +182,7 @@ namespace GuitarProGamer
         {
             var p = app.Player;
             p.Pause();
-            p.EventTicks = Tr.EventTicks();
+            p.ReindexEvents();
             p.SeekTick(p.Pos);
             MarkDirty();
         }
@@ -223,7 +228,7 @@ namespace GuitarProGamer
         public void Status(string t, bool warn = false)
         {
             _status.Text = t;
-            _status.AddThemeColorOverride("font_color", warn ? UiSkin.Orange : UiSkin.Dim);
+            _status.AddThemeColorOverride("font_color", warn ? UiSkin.Orange : Stage.Muted);
         }
 
         void TogglePlay()
@@ -460,7 +465,7 @@ namespace GuitarProGamer
                         {
                             ed.CurTick = h.Value.ev.Tick; ed.CurString = h.Value.n.String;
                             _drag = (ed.CurTick, ed.CurString); _dragMoved = false;
-                            if (h.Value.n.Playable) app.Synth.Note(h.Value.n.Midi);
+                            if (h.Value.n.Playable) app.Synth.Note(h.Value.n.Target, bend: h.Value.n.Bend);
                         }
                         else { ed.CurTick = SongEdit.Snap(Tr, TickAt(mb.Position.X - 11), ed.Grid); ed.CurString = StringAt(mb.Position.Y); }
                     }
@@ -501,16 +506,16 @@ namespace GuitarProGamer
                     for (int t = m.Start; t < m.Start + m.Length; t += ed.Grid)
                         if ((t - m.Start) % beat != 0) DrawLine(new Vector2(X(t), top), new Vector2(X(t), bottom), new Color(1, 1, 1, 0.05f), 1);
                 for (int b = 1; b < m.Num; b++) DrawLine(new Vector2(X(m.Start + b * beat), top), new Vector2(X(m.Start + b * beat), bottom), new Color(1, 1, 1, 0.13f), 1);
-                DrawLine(new Vector2(x0, Header - 14), new Vector2(x0, bottom), new Color(UiSkin.Cyan, 0.75f), 2);
-                DrawString(font, new Vector2(x0 + 5, Header - 4), m.Number.ToString(), HorizontalAlignment.Left, -1, 13, UiSkin.Cyan);
-                if (m.Marker != "") DrawString(font, new Vector2(x0 + 30, Header - 4), I18n.Marker(m.Marker), HorizontalAlignment.Left, -1, 12, UiSkin.Gold);
+                DrawLine(new Vector2(x0, Header - 14), new Vector2(x0, bottom), new Color(Stage.Mint, 0.75f), 2);
+                DrawString(font, new Vector2(x0 + 5, Header - 4), m.Number.ToString(), HorizontalAlignment.Left, -1, 13, Stage.Mint);
+                if (m.Marker != "") DrawString(font, new Vector2(x0 + 30, Header - 4), I18n.Marker(m.Marker), HorizontalAlignment.Left, -1, 12, Stage.Gold);
             }
-            DrawLine(new Vector2(X(Tr.EndTick), Header - 14), new Vector2(X(Tr.EndTick), bottom), new Color(UiSkin.Cyan, 0.75f), 2);
+            DrawLine(new Vector2(X(Tr.EndTick), Header - 14), new Vector2(X(Tr.EndTick), bottom), new Color(Stage.Mint, 0.75f), 2);
             // strings
             for (int s = 1; s <= N; s++)
             {
                 float y = RowY(s);
-                var c = cols.TryGetValue(s, out var cc) ? cc : UiSkin.Dim;
+                var c = cols.TryGetValue(s, out var cc) ? cc : Stage.Muted;
                 DrawLine(new Vector2(Gutter, y), new Vector2(Size.X, y), new Color(c, 0.55f), 1 + s * 0.35f);
             }
             // notes
@@ -522,7 +527,7 @@ namespace GuitarProGamer
                 foreach (var n in ev.Notes)
                 {
                     float y = RowY(n.String);
-                    var c = cols.TryGetValue(n.String, out var cc) ? cc : UiSkin.Dim;
+                    var c = cols.TryGetValue(n.String, out var cc) ? cc : Stage.Muted;
                     if (n.Kind == NoteKind.Dead) c = c.Lerp(new Color("#555a66"), 0.6f);
                     float len = (float)(ev.Dur * Ppt);
                     if (len > 24) DrawRect(new Rect2(x + 20, y - 3, len - 24, 6), new Color(c, 0.35f));
@@ -532,24 +537,24 @@ namespace GuitarProGamer
                     DrawString(font, new Vector2(x, y + 5), txt, HorizontalAlignment.Center, 22, 14, Colors.White);
                 }
                 if (ev.Chord != "" && ev.Notes.Count >= 2 && Ppt * SongModel.TPQ > 50)
-                    DrawString(font, new Vector2(x, bottom + 14), ev.Chord, HorizontalAlignment.Left, -1, 11, UiSkin.Dim);
+                    DrawString(font, new Vector2(x, bottom + 14), ev.Chord, HorizontalAlignment.Left, -1, 11, Stage.Muted);
             }
             // cursor
             {
                 float x = X(ed.CurTick), y = RowY(ed.CurString);
-                DrawRect(new Rect2(x - 3, y - 15, 28, 30), new Color(UiSkin.Accent, HasFocus() ? 1f : 0.45f), false, 2);
-                DrawLine(new Vector2(x + 11, Header - 14), new Vector2(x + 11, Header), UiSkin.Accent, 2);
+                DrawRect(new Rect2(x - 3, y - 15, 28, 30), new Color(Stage.Mint, HasFocus() ? 1f : 0.45f), false, 2);
+                DrawLine(new Vector2(x + 11, Header - 14), new Vector2(x + 11, Header), Stage.Mint, 2);
             }
             // playhead
             {
                 float x = X(app.Player.Pos) + 11;
-                if (x >= Gutter) DrawLine(new Vector2(x, Header - 14), new Vector2(x, bottom + 4), app.Player.Playing ? UiSkin.Gold : new Color(UiSkin.Gold, 0.45f), 2);
+                if (x >= Gutter) DrawLine(new Vector2(x, Header - 14), new Vector2(x, bottom + 4), app.Player.Playing ? Stage.Gold : new Color(Stage.Gold, 0.45f), 2);
             }
             // string names over everything on the left
-            DrawRect(new Rect2(0, 0, Gutter, Size.Y), new Color(0.03f, 0.045f, 0.1f, 1f));
+            DrawRect(new Rect2(0, 0, Gutter, Size.Y), Stage.Surface);
             for (int s = 1; s <= N; s++)
             {
-                var c = cols.TryGetValue(s, out var cc) ? cc : UiSkin.Dim;
+                var c = cols.TryGetValue(s, out var cc) ? cc : Stage.Muted;
                 DrawString(font, new Vector2(0, RowY(s) + 5), $"{s}  {Chords.NoteName(Tr.Tuning[s - 1])}", HorizontalAlignment.Center, Gutter, 13, s == ed.CurString ? Colors.White : c);
             }
         }
@@ -562,16 +567,16 @@ namespace GuitarProGamer
 
         public AudioSyncDialog(Main a) : base(a, I18n.T("Song audio"), new Vector2(660, 0))
         {
-            _file = UiSkin.Lbl("", 15, UiSkin.Text); _file.ClipText = true; _file.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            _file = UiSkin.Lbl("", 15, Stage.Paper); _file.ClipText = true; _file.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             _remove = UiSkin.Btn(I18n.T("Remove"), () => { Stop(); SongEdit.RemoveAudio(Song); Changed(); }, "trash");
             Body.AddChild(UiSkin.Row(_file, UiSkin.Btn(I18n.T("Choose audio file…"), () => _pick.PopupCenteredRatio(0.7f), "folder"), _remove));
             Body.AddChild(new HSeparator());
-            var hint = UiSkin.Lbl(I18n.T("Line up the music with the bars: set the tempo of the song and the moment where bar 1 starts in the audio. Then listen: the metronome must click on the beat."), 13, UiSkin.Dim);
+            var hint = UiSkin.Lbl(I18n.T("Line up the music with the bars: set the tempo of the song and the moment where bar 1 starts in the audio. Then listen: the metronome must click on the beat."), 13, Stage.Muted);
             hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            Body.AddChild(hint);
+            Body.AddChild(Stage.Group(hint));
             _bpm = new SpinBox { MinValue = 20, MaxValue = 400, Step = 0.01, CustomMinimumSize = new Vector2(120, 0), Suffix = "bpm" };
             _bpm.ValueChanged += v => { if (_filling) return; SongEdit.SetBpm(Song, v); Changed(false); };
-            Body.AddChild(Labeled("Tempo", UiSkin.Row(_bpm, UiSkin.Lbl(I18n.T("one constant tempo for the whole song"), 12, UiSkin.Dim)), 200));
+            Body.AddChild(Labeled("Tempo", UiSkin.Row(_bpm, UiSkin.Lbl(I18n.T("one constant tempo for the whole song"), 12, Stage.Muted)), 200));
             _offset = new SpinBox { MinValue = -600, MaxValue = 3600, Step = 0.005, CustomMinimumSize = new Vector2(120, 0), Suffix = "s", AllowLesser = true };
             _offset.ValueChanged += v => { if (_filling) return; SongEdit.ShiftAudio(Song, v); Changed(false); };
             var nud = UiSkin.Row(_offset);
@@ -585,9 +590,10 @@ namespace GuitarProGamer
             _tap.CustomMinimumSize = new Vector2(0, 44);
             Body.AddChild(_tap);
             _listen = UiSkin.Btn("", ToggleListen, "play");
+            Stage.ActionStyle(_listen, 20);
             _listen.CustomMinimumSize = new Vector2(0, 44);
             Body.AddChild(_listen);
-            _msg = UiSkin.Lbl("", 13, UiSkin.Dim); _msg.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            _msg = UiSkin.Lbl("", 13, Stage.Muted); _msg.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             Body.AddChild(_msg);
             _pick = new FileDialog
             {
@@ -634,12 +640,12 @@ namespace GuitarProGamer
 
         void Labels()
         {
-            _listen.Text = app.Player.Playing ? I18n.T("Stop") : I18n.T("Listen from bar 1 with the metronome");
+            _listen.Text = I18n.T(app.Player.Playing ? "Stop" : "Listen from bar 1 with the metronome").ToUpperInvariant();
             _listen.Icon = UiSkin.Icon(app.Player.Playing ? "stop" : "play");
             _tap.Text = Soloing ? I18n.T("NOW — press exactly when bar 1 starts") : I18n.T("Find the start by ear: play the audio and mark where bar 1 starts");
         }
 
-        void Msg(string t, bool warn = false) { _msg.Text = t; _msg.AddThemeColorOverride("font_color", warn ? UiSkin.Orange : UiSkin.Dim); }
+        void Msg(string t, bool warn = false) { _msg.Text = t; _msg.AddThemeColorOverride("font_color", warn ? UiSkin.Orange : Stage.Muted); }
 
         void Stop() { app.Player.Pause(); if (app.Audio.Solo) { app.Audio.Solo = false; app.Audio.Backing.Stop(); } }
 

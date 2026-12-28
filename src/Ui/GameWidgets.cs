@@ -105,10 +105,13 @@ namespace GuitarProGamer
     public static class ChordCard
     {
         /// <summary>A card with the chord name and its diagram (thick string on the left). k = relative size of text and dots.</summary>
-        public static void Draw(CanvasItem c, Rect2 r, SEvent ev, bool isNow, double k, double flash = 0.0, bool fingers = true)
+        public static void Draw(CanvasItem c, Rect2 r, SEvent ev, bool isNow, double k, double flash = 0.0, bool fingers = true, bool menu = false)
         {
             var font = UiSkin.MainFont;
-            c.DrawStyleBox(UiSkin.Box(isNow ? new Color(0.1f, 0.14f, 0.26f, 0.92f) : new Color(0.06f, 0.08f, 0.16f, 0.8f), isNow ? UiSkin.Accent : UiSkin.Border, 12, isNow ? 2 : 1, Vector4.Zero), r);
+            if (menu)
+                c.DrawStyleBox(UiSkin.Box(isNow ? Stage.Field : Stage.Well, isNow ? Stage.Mint : Stage.Rule, 3, isNow ? 2 : 1, Vector4.Zero), r);
+            else
+                c.DrawStyleBox(UiSkin.Box(isNow ? new Color(0.1f, 0.14f, 0.26f, 0.92f) : new Color(0.06f, 0.08f, 0.16f, 0.8f), isNow ? UiSkin.Accent : UiSkin.Border, 12, isNow ? 2 : 1, Vector4.Zero), r);
             if (flash > 0.0)
             {
                 var gc = UiSkin.Green;
@@ -116,7 +119,7 @@ namespace GuitarProGamer
                     c.DrawStyleBox(UiSkin.Box(new Color(0, 0, 0, 0), new Color(gc, (float)(0.5 * flash / (1.0 + g))), 14, 3, Vector4.Zero), r.Grow((float)(2.0 + g * 5.0 * (1.0 - flash) + 3.0)));
                 c.DrawStyleBox(UiSkin.Box(new Color(gc, (float)(0.22 * (1.0 - Math.Pow(1.0 - flash, 2.0)))), new Color(gc, (float)flash), 12, 3, Vector4.Zero), r);
             }
-            var col = isNow ? UiSkin.Accent : UiSkin.Text;
+            var col = menu ? (isNow ? Stage.Mint : Stage.Paper) : (isNow ? UiSkin.Accent : UiSkin.Text);
             int fs = (int)Math.Round(28 * k);
             c.DrawString(font, new Vector2(r.Position.X, r.Position.Y + fs + 3), ev.Chord, HorizontalAlignment.Center, r.Size.X, fs, col);
             var played = new Dictionary<int, SNote>();
@@ -237,10 +240,16 @@ namespace GuitarProGamer
             {
                 var n = notes[0];
                 var color = Chords.StringColors[Cfg.GetS("colors", "a")].GetValueOrDefault(n.String, UiSkin.Cyan);
-                LabelAt(Chords.MidiName(n.Midi), 74, 48, color);
+                LabelAt(Chords.MidiName(n.Target), 74, 48, color);
                 LabelAt(I18n.F("String %d", n.String), 108, 23, Colors.White);
-                LabelAt(n.Fret == 0 ? I18n.T("Open string") : I18n.F("Fret %d", n.Fret), 139, 23, Colors.White);
+                LabelAt((n.Fret == 0 ? I18n.T("Open string") : I18n.F("Fret %d", n.Fret)) + (n.Bend > 0 ? "  " + Highway3D.BendLabel(n.Bend) : ""), 139, 23, Colors.White);
                 h = 126;
+            }
+            string how = Technique.Describe(notes);
+            if (how != "")
+            {
+                DrawMultilineString(UiSkin.MainFont, new Vector2(0, h + 36), how, HorizontalAlignment.Left, Size.X, 15, 2, UiSkin.Cyan);
+                h += 40;
             }
             if (next == null) return;
             float y = h + 45;
@@ -362,7 +371,7 @@ namespace GuitarProGamer
             for (int i=0;i<6;i++)
             {
                 bool active = i == step && !done[i];
-                _model.SetString(i, active ? UiSkin.Accent : done[i] ? UiSkin.Green : new Color("#acb4c3"), active);
+                _model.SetString(i, active ? Stage.Mint : done[i] ? UiSkin.Green : new Color("#acb4c3"), active);
             }
             // The gauge changes continuously, but the guitar only changes on a new string.
             _preview.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
@@ -371,23 +380,23 @@ namespace GuitarProGamer
 
         public override void _Draw()
         {
-            var font = UiSkin.MainFont; var bold = UiSkin.TitleFont;
-            DrawStyleBox(UiSkin.Box(UiSkin.Bg2, UiSkin.Border, 14, 1, Vector4.Zero), new Rect2(Vector2.Zero, Size));
+            var font = Stage.Body; var bold = Stage.Display;
+            DrawStyleBox(UiSkin.Box(Stage.Well, Stage.Rule, 3, 1, Vector4.Zero), new Rect2(Vector2.Zero, Size));
             DrawTextureRect(_preview.GetTexture(), new Rect2(6,2,448,216), false);
             for (int i=0;i<6;i++)
             {
                 bool active = i == _step && !_done[i];
-                Color col = active ? UiSkin.Accent : _done[i] ? UiSkin.Green : UiSkin.Text;
+                Color col = active ? Stage.Mint : _done[i] ? UiSkin.Green : Stage.Paper;
                 float px = 230 + InstrumentModel.PostX(i)*448/8.4f;
                 float py = i<3 ? 14 : 204;
                 if (active) DrawCircle(new(px,py), 11, col);
-                DrawString(bold, new(px-12,py+5), (6-i).ToString(), HorizontalAlignment.Center, 24, 15, active ? UiSkin.Bg2 : col);
+                DrawString(bold, new(px-12,py+5), (6-i).ToString(), HorizontalAlignment.Center, 24, 15, active ? Stage.Well : col);
             }
             float x0 = 474, width = Size.X - x0 - 20;
-            DrawString(font, new Vector2(x0, 32), _title, HorizontalAlignment.Left, width, 16, UiSkin.Text);
+            DrawString(font, new Vector2(x0, 32), _title, HorizontalAlignment.Left, width, 16, Stage.Paper);
             DrawString(bold, new Vector2(x0, 73), _action, HorizontalAlignment.Left, width, 29, _color);
-            DrawMultilineString(font, new Vector2(x0, 104), _help, HorizontalAlignment.Left, width, 16, 5, UiSkin.Text);
-            DrawString(font, new Vector2(x0, 202), _target, HorizontalAlignment.Left, width, 15, UiSkin.Cyan);
+            DrawMultilineString(font, new Vector2(x0, 104), _help, HorizontalAlignment.Left, width, 16, 5, Stage.Paper);
+            DrawString(font, new Vector2(x0, 202), _target, HorizontalAlignment.Left, width, 15, Stage.Mint);
             if (_done.All(d => d))
             {
                 float cell = (Size.X - 64) / 6;
@@ -397,13 +406,13 @@ namespace GuitarProGamer
             }
             float cx = Size.X / 2, half = cx - 32;
             const float y = 247;
-            DrawLine(new(32, y), new(Size.X - 32, y), UiSkin.Field, 12);
+            DrawLine(new(32, y), new(Size.X - 32, y), Stage.Field, 12);
             float zone = half * TuningGuide.Tolerance / 50;
             DrawLine(new(cx-zone, y), new(cx+zone, y), new Color(UiSkin.Green, 0.45f), 12);
             for (int k = -10; k <= 10; k++)
             {
                 float x = cx + k * half / 10;
-                DrawLine(new(x, y-12), new(x, y-(k%5 == 0 ? 21 : 16)), k == 0 ? UiSkin.Green : UiSkin.Dim, 2);
+                DrawLine(new(x, y-12), new(x, y-(k%5 == 0 ? 21 : 16)), k == 0 ? UiSkin.Green : Stage.Muted, 2);
             }
             if (_cents is double offset)
             {
@@ -416,20 +425,20 @@ namespace GuitarProGamer
                 DrawCircle(new(x, y), 8, _color);
                 if (Math.Abs(offset) <= TuningGuide.Tolerance)
                 {
-                    DrawLine(new(x0+144, 196), new(Size.X-24, 196), UiSkin.Field, 8);
+                    DrawLine(new(x0+144, 196), new(Size.X-24, 196), Stage.Field, 8);
                     DrawLine(new(x0+144, 196), new(x0+144+(width-148)*(float)_progress, 196), UiSkin.Green, 8);
                 }
             }
-            DrawString(font, new(32, 284), I18n.T("Too low"), HorizontalAlignment.Left, -1, 14, UiSkin.Dim);
+            DrawString(font, new(32, 284), I18n.T("Too low"), HorizontalAlignment.Left, -1, 14, Stage.Muted);
             DrawString(bold, new(0, 284), I18n.T("Aim here"), HorizontalAlignment.Center, Size.X, 15, UiSkin.Green);
-            DrawString(font, new(Size.X-232, 284), I18n.T("Too high"), HorizontalAlignment.Right, 200, 14, UiSkin.Dim);
+            DrawString(font, new(Size.X-232, 284), I18n.T("Too high"), HorizontalAlignment.Right, 200, 14, Stage.Muted);
         }
     }
 
     public class TrainerState
     {
         public List<(string name, string longName, string label, bool now)> Items = new();
-        public int Bpc, Beat; public string Msg = ""; public Color Color = UiSkin.Text;
+        public int Bpc, Beat; public string Msg = ""; public Color Color = Stage.Paper;
     }
 
     /// <summary>Chord-change trainer: two big diagrams, the beat and a message.</summary>
@@ -441,22 +450,22 @@ namespace GuitarProGamer
 
         public override void _Draw()
         {
-            DrawStyleBox(UiSkin.Box(UiSkin.Bg2, UiSkin.Border, 12, 1, Vector4.Zero), new Rect2(Vector2.Zero, Size));
+            DrawStyleBox(UiSkin.Box(Stage.Well, Stage.Rule, 3, 1, Vector4.Zero), new Rect2(Vector2.Zero, Size));
             if (_st == null) return;
-            var font = UiSkin.MainFont;
+            var font = Stage.Body;
             float half = Size.X * 0.5f;
             for (int k = 0; k < _st.Items.Count; k++)
             {
                 var it = _st.Items[k];
                 var o = new Vector2(k * half, 0);
-                DrawString(font, o + new Vector2(0, 18), it.label, HorizontalAlignment.Center, half, 12, UiSkin.Dim);
-                ChordCard.Draw(this, new Rect2(o + new Vector2(10, 24), new Vector2(half - 20, Size.Y - 128)), ChordUtil.Standard(it.name), it.now, 1.0);
-                DrawString(font, o + new Vector2(0, Size.Y - 90), it.longName, HorizontalAlignment.Center, half, 12, UiSkin.Dim);
+                DrawString(Stage.Display, o + new Vector2(0, 18), it.label.ToUpperInvariant(), HorizontalAlignment.Center, half, 17, Stage.Muted);
+                ChordCard.Draw(this, new Rect2(o + new Vector2(10, 24), new Vector2(half - 20, Size.Y - 128)), ChordUtil.Standard(it.name), it.now, 1.0, menu: true);
+                DrawString(font, o + new Vector2(0, Size.Y - 90), it.longName, HorizontalAlignment.Center, half, 12, Stage.Muted);
             }
             for (int b = 0; b < _st.Bpc; b++)
             {
                 float x = Size.X * 0.5f + (b - (_st.Bpc - 1) * 0.5f) * 26f;
-                DrawCircle(new Vector2(x, Size.Y - 64), 8f, b == _st.Beat ? UiSkin.Gold : UiSkin.Field);
+                DrawCircle(new Vector2(x, Size.Y - 64), 8f, b == _st.Beat ? Stage.Gold : Stage.Field);
             }
             DrawString(font, new Vector2(0, Size.Y - 30), _st.Msg, HorizontalAlignment.Center, Size.X, 17, _st.Color);
         }

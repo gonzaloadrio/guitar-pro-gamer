@@ -6,6 +6,7 @@ uniform float aspect = 2.0;
 uniform float glow = 1.0;
 uniform float pop = 0.0;
 uniform float hollow = 0.0;
+uniform bool pending = false;
 uniform float fade_far = 26.0;
 varying float wz;
 void vertex() { wz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).z; }
@@ -20,6 +21,10 @@ void fragment() {
     vec3 fill = color.rgb * mix(.83,.45,UV.y);
     vec3 body = mix(color.rgb*(1.+.18*pop),fill,core);
     ALBEDO = mix(ink,body*glow,border);
+    if (pending) {
+        float rim = smoothstep(-.045-aa, -.045+aa, edge);
+        ALBEDO = mix(ALBEDO, vec3(1.0, .98, .87), rim);
+    }
     float fade = 1.-smoothstep(.6,1.,-wz/fade_far);
     ALPHA = alpha*fade*(1.-smoothstep(-aa,aa,edge))*(1.-hollow*core*.88);
 }

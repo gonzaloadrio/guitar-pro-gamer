@@ -14,7 +14,12 @@ namespace GuitarProGamer
     {
         public static readonly Dictionary<string, string> Langs = new() { { "en", "English" }, { "es", "Español" } };
         public static string Lang = "en";
-        static Dictionary<string, string> _rev;
+        static readonly Lazy<Dictionary<string, string>> Reverse = new(() =>
+        {
+            var reverse = new Dictionary<string, string>();
+            foreach (var kv in I18nEs.T) reverse[kv.Value] = kv.Key;
+            return reverse;
+        });
 
         public static void Setup()
         {
@@ -62,12 +67,7 @@ namespace GuitarProGamer
         static string Lookup(string s)
         {
             if (Lang == "es") return I18nEs.T.TryGetValue(s, out var v) ? v : s;
-            if (_rev == null)
-            {
-                _rev = new Dictionary<string, string>();
-                foreach (var kv in I18nEs.T) _rev[kv.Value] = kv.Key;
-            }
-            return _rev.TryGetValue(s, out var r) ? r : s;
+            return Reverse.Value.TryGetValue(s, out var r) ? r : s;
         }
 
         static readonly Regex MarkerRe = new(@"^(.*?)( \d+)?$");

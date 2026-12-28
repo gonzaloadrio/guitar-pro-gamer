@@ -253,6 +253,7 @@ namespace GuitarProGamer
                 if (++w >= Ring) w = 0;
             }
             _wpos[which] = w;
+            if (which == "in") FramesIn += frames.Length;
         }
 
         /// <summary>Test hook: feeds synthetic input samples as if they came from the guitar.</summary>
@@ -299,7 +300,6 @@ namespace GuitarProGamer
                 Push("in", fr);
                 double pk = 0;
                 foreach (var f in fr) pk = Math.Max(pk, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
-                FramesIn += n;
                 AbsMaxIn = Math.Max(AbsMaxIn, pk);
                 InPeak = Math.Max(InPeak * 0.9, pk);
             }

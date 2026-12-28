@@ -29,14 +29,23 @@ namespace GuitarProGamer
         public bool Holding { get; private set; }
         public void CheckDeadline(double now, double latency, double analysisUntil)
         {
-            if (Waiting && now > Math.Max(ArmedTime + LearnWindow + latency, analysisUntil))
-                Holding = true;
+            if (!Waiting || Holding || now <= Math.Max(ArmedTime + LearnWindow + latency, analysisUntil)) return;
+            Holding = true;
+            _releaseLead = 0;
+            // The accompaniment may have advanced during the timing window.
+            // A real stop resumes at the unplayed note, with its full duration.
+            if (CurrentEvent() is SEvent target)
+            {
+                Pos = SyncPos = _lastVp = target.Tick;
+                SyncTime = now;
+            }
         }
         public bool Finished;
         public int Ei, Ci;
         public List<(int tick, bool accent)> Clicks = new();
         public List<int> ClickTicks = new();
-        public int[] EventTicks = Array.Empty<int>();
+        public int[] EventTicks { get; private set; } = Array.Empty<int>();
+        int[] _latestEnds = Array.Empty<int>();
         public List<(double tick, bool accent)> Pre = new();
         public int Pi;
         public bool HasSync; public double SyncPos, SyncTime, SyncTps;     // [tick, seconds, ticks/sec]
@@ -45,6 +54,7 @@ namespace GuitarProGamer
         long _lastUsec;
         double pausedAt;
         double _lastVp = -1.0, countInTarget;
+        double _releasePos, _releaseLead;
 
         public static double NowS() => Time.GetTicksUsec() / 1e6;
 
@@ -53,7 +63,7 @@ namespace GuitarProGamer
         public void SetTrack(STrack td)
         {
             Track = td;
-            EventTicks = td.Events.Select(e => e.Tick).ToArray();
+            ReindexEvents();
             Clicks = new(); ClickTicks = new();
             foreach (var m in td.Measures)
             {
@@ -68,6 +78,20 @@ namespace GuitarProGamer
             SeekTick(td.Measures[0].Start);
         }
 
+        public void ReindexEvents()
+        {
+            EventTicks = Track.Events.Select(e => e.Tick).ToArray();
+            // Durations can overlap. Prefix maxima let the renderer find tails across
+            // bar boundaries without scanning the entire track each frame.
+            _latestEnds = new int[Track.Events.Count];
+            int end = int.MinValue;
+            for (int i = 0; i < Track.Events.Count; i++)
+            {
+                var ev = Track.Events[i];
+                _latestEnds[i] = end = Math.Max(end, ev.Tick + Math.Max(0, ev.Dur));
+            }
+        }
+
         public static int BisectLeft(IList<int> a, double x)
         {
             int lo = 0, hi = a.Count;
@@ -79,6 +103,7 @@ namespace GuitarProGamer
             return lo;
         }
         public int BisectEvents(double x) => BisectLeft(EventTicks, x);
+        public int FirstStillSounding(double tick) => BisectLeft(_latestEnds, tick);
 
         public void SeekTick(double tick)
         {
@@ -88,6 +113,8 @@ namespace GuitarProGamer
             Ei = BisectLeft(EventTicks, Pos - 1);
             Ci = BisectLeft(ClickTicks, Pos);
             pausedAt = 0;
+            _lastVp = -1;
+            _releaseLead = 0;
             Waiting = Holding = false; Finished = false; HasSync = false; Pre.Clear(); Pi = 0;
         }
 
@@ -110,7 +137,7 @@ namespace GuitarProGamer
         public void Play(bool countIn = true)
         {
             if (Track == null) return;
-            if (Finished || (HasLoop && (Pos < Loop.a || Pos >= Loop.b) && Pre.Count == 0))
+            if (Finished || (HasLoop && !Waiting && (Pos < Loop.a || Pos >= Loop.b) && Pre.Count == 0))
             {
                 SeekTick(HasLoop ? Loop.a : Track.Measures[0].Start);
                 countIn = true;
@@ -149,6 +176,28 @@ namespace GuitarProGamer
         public void Release()
         {
             if (!Waiting) return;
+            // Start the transition where the highway actually stopped. The
+            // previous transition can still be in flight on a fast passage.
+            double from = LearnPosition();
+            _releaseLead = 0;
+            if (!Holding && CurrentEvent() is SEvent target && SyncTps > 0)
+            {
+                int boundary = HasLoop ? Loop.b : Track.EndTick;
+                int nextTick = boundary;
+                for (int i = Ei + 1; i < Track.Events.Count && Track.Events[i].Tick < boundary; i++)
+                {
+                    if (!Track.Events[i].Scored) continue;
+                    nextTick = Track.Events[i].Tick;
+                    break;
+                }
+                // Keep the original beat for ordinary attacks. Only discard
+                // overrun that would eat the next target or exceed its grace.
+                // The transition also needs four lead lengths before a loop wraps.
+                double maxLead = Math.Min(SyncTps * LearnWindow, (boundary - from) / 5);
+                double limit = Math.Min(from + maxLead, target.Tick + .8 * (nextTick - target.Tick));
+                Pos = SyncPos = _releasePos = Math.Max(target.Tick, Math.Min(Pos, limit));
+                _releaseLead = _releasePos - from;
+            }
             if (Holding) _lastUsec = (long)Time.GetTicksUsec();
             Waiting = Holding = false;
             Ei++;
@@ -162,16 +211,35 @@ namespace GuitarProGamer
         }
         public void FreeStop() { FreeBpm = 0.0; }
 
-        /// <summary>Position to draw: the extrapolated clock minus the output latency (to see what you hear).</summary>
+        // A confirmed attack must not reveal the entire analysis delay in
+        // one frame. Recover it at up to 1.375x, with normal speed at both ends.
+        public double LearnPosition()
+        {
+            double p = Pos;
+            if (_releaseLead > 0)
+            {
+                double u = Math.Clamp((Pos - _releasePos) / (4 * _releaseLead), 0, 1);
+                p -= _releaseLead * (1 - u * u * (3 - 2 * u));
+            }
+            if (Waiting && CurrentEvent() is SEvent target) p = Math.Min(p, target.Tick);
+            return p;
+        }
+
+        /// <summary>Position to draw, compensating for the audio output buffer.</summary>
         public double VisualPos(double outLatency)
         {
-            if (!Playing || Holding || !HasSync) return Pos;
-            double tps = SyncTps;
-            double p = Pos - outLatency * tps;
-            p = Math.Max(p, Pos - 0.3 * tps);
-            if (HasLoop) p = Math.Min(p, Loop.b);
-            else if (Track != null) p = Math.Min(p, Track.EndTick);
-            if (_lastVp >= 0.0 && p < _lastVp && _lastVp - p < 0.05 * tps) p = _lastVp;
+            double p = Pos;
+            if (Playing && !Holding && HasSync)
+            {
+                p -= Math.Min(outLatency, .3) * SyncTps;
+                if (HasLoop) p = Math.Min(p, Loop.b);
+                else if (Track != null) p = Math.Min(p, Track.EndTick);
+            }
+            if (WaitMode) p = Math.Min(p, LearnPosition());
+            // Immediately after a hold the output buffer can still point before
+            // the target. Seeks and loops explicitly reset the visual position.
+            if (Playing && HasSync && _lastVp >= 0 && p < _lastVp &&
+                (WaitMode || _lastVp - p < .05 * SyncTps)) p = _lastVp;
             _lastVp = p;
             return p;
         }
@@ -217,7 +285,7 @@ namespace GuitarProGamer
             while (Ei < Track.Events.Count && Track.Events[Ei].Tick < newPos)
             {
                 var ev = Track.Events[Ei];
-                if (WaitMode && ev.Playable().Count > 0)
+                if (WaitMode && ev.Scored)
                 {
                     ArmedTime = t / 1e6 - (newPos - ev.Tick) / tps;
                     Pos = newPos;

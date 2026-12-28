@@ -4,6 +4,73 @@ using System.Linq;
 
 namespace GuitarProGamer
 {
+    /// <summary>Detect plucks on the sample clock, independently of the rendering frame rate.</summary>
+    internal sealed class AttackDetector
+    {
+        public const double BlockSeconds = .005;
+        const int Window = 3, History = 16;
+        readonly (double energy, double edge)[] _blocks = new (double, double)[History];
+        double _previous;
+        int _cooldown;
+
+        public void Reset()
+        {
+            Array.Clear(_blocks);
+            _previous = 0;
+            _cooldown = 0;
+        }
+
+        // Compare 15 ms windows rather than individual peaks of a low string.
+        // A pick can also add a sharp transient without making the note louder.
+        public bool Push(ReadOnlySpan<float> block, double gate)
+        {
+            double energy = 0, edge = 0, spike = 0;
+            foreach (double x in block)
+            {
+                double d = x - _previous;
+                energy += x * x;
+                edge += d * d;
+                spike = Math.Max(spike, d * d);
+                _previous = x;
+            }
+            Array.Copy(_blocks, 0, _blocks, 1, History - 1);
+            _blocks[0] = (energy, edge - spike); // Ignore an isolated discontinuity.
+            if (_cooldown > 0) { _cooldown--; return false; }
+            var (power, brightness) = SumWindow(0);
+            double floor = gate * gate * block.Length * Window;
+            if (power < floor) return false;
+
+            // Compare against the strongest recent window so beating, vibrato
+            // and brief dips in a decaying note do not rearm the same attack.
+            double reference = 0, high = 0;
+            for (int i = Window; i <= History - Window; i++)
+            {
+                var (level, transient) = SumWindow(i);
+                reference = Math.Max(reference, level);
+                high = Math.Max(high, transient);
+            }
+            // After a deliberate mute the next stroke may be much softer.
+            double previous = SumWindow(Window).energy;
+            bool muted = previous < floor * .25;
+            bool rise = power > 1.5 * 1.5 * reference;
+            bool pick = power > .60 * previous && power > .20 * reference && brightness > 2.4 * 2.4 * high;
+            if (!muted && !rise && !pick) return false;
+            _cooldown = History - 1;
+            return true;
+        }
+
+        (double energy, double edge) SumWindow(int start)
+        {
+            double energy = 0, edge = 0;
+            for (int i = start; i < start + Window; i++)
+            {
+                energy += _blocks[i].energy;
+                edge += _blocks[i].edge;
+            }
+            return (energy, edge);
+        }
+    }
+
     public struct Spectrum { public float[] Mag; public double Df; }
 
     /// <summary>Signal analysis: FFT, pitch detection (YIN) and note/string checking by spectrum.</summary>

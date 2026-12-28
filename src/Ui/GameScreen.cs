@@ -341,7 +341,6 @@ namespace GuitarProGamer
 			TitleLbl.TooltipText = TitleLbl.Text;
 		}
 
-		public void Flash() { if (app.Highway != null) app.Highway.FlashUntil = Time.GetTicksMsec() / 1000.0 + 0.35; }
 		public void CelebrateChord(int idx) => ChordPanelView?.Celebrate(idx);
 		public void RefreshTimeline() => Timeline?.QueueRedraw();
 
@@ -385,7 +384,9 @@ namespace GuitarProGamer
 					var m = tr.Measures[0];
 					foreach (var mm in tr.Measures) if (mm.Start <= p.Pos) m = mm;
 					if ((int)MeasSpin.Value != m.Number && !MeasSpin.GetLineEdit().HasFocus()) MeasSpin.SetValueNoSignal(m.Number);
-					InfoLbl.Text = I18n.F("Bar %d of %d", m.Number, tr.Measures.Count) + $"   ·   {app.Song.BpmAt(p.Pos) * p.Speed:0} BPM";
+					InfoLbl.Text = I18n.F("Bar %d of %d", m.Number, tr.Measures.Count) + $"   ·   {app.Song.BpmAt(p.Pos) * p.Speed:0} BPM"
+						+ (tr.Capo > 0 ? "   ·   " + I18n.F("Capo on fret %d", tr.Capo) : "")
+						+ (Math.Abs(app.Song.CentOffset) >= 5 ? "   ·   " + I18n.F("Tuned %+d cents", (int)Math.Round(app.Song.CentOffset)) : "");
 					InfoLbl.TooltipText = I18n.Data(tr.AdaptNote);
 				}
 			}

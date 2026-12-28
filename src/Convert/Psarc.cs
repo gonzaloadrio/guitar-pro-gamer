@@ -77,38 +77,50 @@ namespace GuitarProGamer
 
         byte[] ReadEntry(int i)
         {
-            if (i < 0 || i >= _entries.Count) return Array.Empty<byte>();
-            var (zi, length, offset) = _entries[i];
+            if (i < 0 || i >= _entries.Count || _entries[i].length > Array.MaxLength) return Array.Empty<byte>();
+            using var output = new MemoryStream((int)Math.Min(_entries[i].length, 1024 * 1024));
+            if (!CopyEntry(i, output, null)) return Array.Empty<byte>();
+            return output.Capacity == output.Length ? output.GetBuffer() : output.ToArray();
+        }
+
+        // Audio can be tens of MB. Write it directly to the decoder's input
+        // file, keeping only the current block and its decompressed data.
+        internal bool CopyTo(string name, Stream output, Func<bool> cancelled) =>
+            _index.TryGetValue(name, out int i) && i < _entries.Count && CopyEntry(i, output, cancelled);
+
+        bool CopyEntry(int i, Stream output, Func<bool> cancelled)
+        {
+            var (zi, remaining, offset) = _entries[i];
             _f.Seek(offset, SeekOrigin.Begin);
-            var o = new MemoryStream();
-            long k = zi;
-            while (o.Length < length)
+            byte[] block = Array.Empty<byte>();
+            using var decoded = new MemoryStream();
+            while (remaining > 0)
             {
-                if (k >= _sizes.Count) return Array.Empty<byte>();
-                int s = _sizes[(int)k]; k++;
-                if (s == 0) s = _blockSize;
-                var blk = new byte[s];
-                int got = _f.Read(blk, 0, s);
-                if (got < s) Array.Resize(ref blk, got);
-                byte[] dec = null;
-                // A block that could not be compressed is stored as is; if it is not valid zlib it is copied directly
-                if (blk.Length >= 2 && blk[0] == 0x78 && ((blk[0] << 8) | blk[1]) % 31 == 0)
+                if (zi >= _sizes.Count || cancelled?.Invoke() == true) return false;
+                int size = _sizes[(int)zi++];
+                if (size == 0) size = _blockSize;
+                if (size <= 0) return false;
+                if (block.Length < size) block = new byte[size];
+                int got = _f.ReadAtLeast(block.AsSpan(0, size), size, throwOnEndOfStream: false);
+                if (got == 0) return false;
+                ReadOnlySpan<byte> chunk = block.AsSpan(0, got);
+                // Raw blocks can happen to start with a zlib header.
+                if (got >= 2 && block[0] == 0x78 && ((block[0] << 8) | block[1]) % 31 == 0)
                 {
                     try
                     {
-                        using var zs = new ZLibStream(new MemoryStream(blk), CompressionMode.Decompress);
-                        using var ms = new MemoryStream();
-                        zs.CopyTo(ms);
-                        dec = ms.ToArray();
+                        using var zs = new ZLibStream(new MemoryStream(block, 0, got), CompressionMode.Decompress);
+                        decoded.SetLength(0);
+                        zs.CopyTo(decoded);
+                        if (decoded.Length > 0) chunk = decoded.GetBuffer().AsSpan(0, (int)decoded.Length);
                     }
-                    catch { dec = null; }
+                    catch (InvalidDataException) { }
                 }
-                var chunk = dec != null && dec.Length > 0 ? dec : blk;
-                o.Write(chunk, 0, chunk.Length);
+                int take = (int)Math.Min(remaining, chunk.Length);
+                output.Write(chunk[..take]);
+                remaining -= take;
             }
-            var res = o.ToArray();
-            if (res.Length > length) Array.Resize(ref res, (int)length);
-            return res;
+            return true;
         }
 
         /// <summary>AES-256 in CFB mode (128-bit blocks, zero IV), decryption, using only ECB.</summary>
