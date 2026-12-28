@@ -91,7 +91,7 @@ Playback hides the controls by default. Click to pause and show them again. **Co
 | `Core/` | `Cfg` (settings + progress JSON), `I18n` / `I18nEs` (translations, printf-style formatter) |
 | `Songs/` | song model, Guitar Pro readers (`GpBinary`, `GpifReader`), `TrackBuilder`, chords, catalog, `.rsong` I/O |
 | `Audio/` | `AudioEngine` (amp chain on Godot buses), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
-| `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (scores what you play), chord helpers |
+| `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (scores what you play), `LiveMonitor` (real-time fretboard & HUD feedback), chord helpers |
 | `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers and converter |
 | `Ui/` | `Main` (root), `Highway3D` (the 3D highway), `HudOverlay`, `GameScreen`, menu / library / result screens, dialogs |
 | `Tests/` | `SelfTest` (parsers, DSP, round trips, `.psarc` conversion) |

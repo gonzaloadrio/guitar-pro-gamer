@@ -10,6 +10,7 @@ namespace GuitarProGamer
     public partial class Highway3D : Node3D
     {
         public SongPlayer Player; public GameSession Sess; public AudioEngine Engine;
+        public LiveState Live;
         public bool Arrows = true, Strum = true, ShowChords = true, Fingers = true, ThickTop = true;
         public string Colors = "a";
         public double Zoom = 1.0;
@@ -47,6 +48,8 @@ namespace GuitarProGamer
         readonly List<GemSlot> _gems = new(); readonly List<EventSlot> _evs = new();
         readonly List<BeatSlot> _beats = new();
         readonly List<RingSlot> _rings = new(); int _ringNext;
+        readonly List<LiveSlot> _liveSlots = new();
+        static readonly string[] LiveFretText = Enumerable.Range(0, MaxFret + 1).Select(i => i.ToString()).ToArray();
         readonly List<CpuParticles3D> _bursts = new(); int _burstNext;
         CpuParticles3D _ambient;
         Font _numFont, _textFont;
@@ -57,6 +60,7 @@ namespace GuitarProGamer
         class EventSlot { public Node3D Root; public Label3D Chord, Stroke, Move; }
         class BeatSlot { public Node3D Root; public ShaderMaterial Mat; }
         class RingSlot { public MeshInstance3D M; public ShaderMaterial Mat; public double T0 = -10, Dur = 0.5; }
+        class LiveSlot { public Node3D Root; public MeshInstance3D Frame, Halo; public ShaderMaterial FrameMat, HaloMat; public Label3D Num; }
 
         static Shader Sh(string n) => GD.Load<Shader>($"res://shaders/{n}.gdshader");
         static ShaderMaterial Mat(string n)
@@ -159,6 +163,31 @@ namespace GuitarProGamer
             {
                 var m = Mat("ring"); m.RenderPriority = 9; var q = new MeshInstance3D { Mesh = Quad(2.2f, 2.2f), MaterialOverride = m, Visible = false };
                 AddChild(q); _rings.Add(new RingSlot { M = q, Mat = m });
+            }
+            var liveQuad = Quad(1f, 1f);
+            for (int i = 0; i < 6; i++)
+            {
+                var root = new Node3D { Visible = false };
+                var fm = Mat("gem"); fm.RenderPriority = 7;
+                fm.SetShaderParameter("fade_far", (float)Far);
+                fm.SetShaderParameter("hollow", 0.92f);
+                var frame = new MeshInstance3D { Mesh = liveQuad, MaterialOverride = fm };
+                root.AddChild(frame);
+                var hm = Mat("ring"); hm.RenderPriority = 5;
+                hm.SetShaderParameter("progress", 0.42f);
+                hm.SetShaderParameter("thickness", 0.36f);
+                hm.SetShaderParameter("broken", false);
+                var halo = new MeshInstance3D { Mesh = liveQuad, MaterialOverride = hm, Position = new Vector3(0, 0, -0.02f) };
+                root.AddChild(halo);
+                var num = new Label3D
+                {
+                    Font = _numFont, FontSize = 84, PixelSize = 0.0044f, OutlineSize = 14,
+                    Shaded = false, DoubleSided = true, Position = new Vector3(0, 0.01f, 0.03f),
+                    RenderPriority = 9, OutlineRenderPriority = 8
+                };
+                root.AddChild(num);
+                AddChild(root);
+                _liveSlots.Add(new LiveSlot { Root = root, Frame = frame, Halo = halo, FrameMat = fm, HaloMat = hm, Num = num });
             }
         }
 
@@ -326,7 +355,7 @@ namespace GuitarProGamer
                 }
                 else gl.Visible = false;
             }
-            if (tr == null) { HideFrom(0, 0, 0, 0); return; }
+            if (tr == null) { HideFrom(0, 0, 0, 0); UpdateLiveMarkers(n, now, cx, halfW); return; }
             // ------------------------------------------------ beats and measures
             int bi = 0;
             foreach (var m in tr.Measures)
@@ -527,6 +556,56 @@ namespace GuitarProGamer
                 }
             }
             HideFrom(gi, ei, bi, 0);
+            UpdateLiveMarkers(n, now, cx, halfW);
+        }
+
+        void UpdateLiveMarkers(int n, double now, double cx, double halfW)
+        {
+            int count = Live != null && Live.Active ? Math.Min(Live.Markers.Count, _liveSlots.Count) : 0;
+            float alpha = count > 0 ? Live.Alpha : 0f;
+            double pulse = 1.0 + 0.045 * Math.Sin(now * 9.0);
+            for (int i = 0; i < _liveSlots.Count; i++)
+            {
+                var slot = _liveSlots[i];
+                if (i >= count || alpha <= 0.01f) { slot.Root.Visible = false; continue; }
+                var m = Live.Markers[i];
+                if (m.String < 1 || m.String > n) { slot.Root.Visible = false; continue; }
+                double y = RowY(m.String, n);
+                if (!Live.IsChord && m.HasTarget)
+                    y += Math.Clamp(m.Cents / 100.0, -1.0, 1.0) * 0.045;
+                bool open = m.Fret == 0;
+                double w = open ? (m.OpenSolo ? 2.95 : 0.74) : FW * 0.98;
+                double h = Live.IsChord ? 0.28 : (open && m.OpenSolo ? 0.56 : 0.62);
+                double x = open ? OpenX(cx, halfW, m.OpenSolo) : FretX(m.Fret);
+                Color col = m.OnTarget
+                    ? UiSkin.Green
+                    : m.HasTarget
+                        ? UiSkin.Orange.Lerp(UiSkin.Gold, 0.35f)
+                        : StrCol(m.String).Lerp(UiSkin.Cyan, 0.35f);
+                slot.Root.Visible = true;
+                slot.Root.Position = new Vector3((float)x, (float)y, 0.055f);
+                slot.Frame.Scale = new Vector3((float)(w * pulse), (float)(h * pulse), 1f);
+                slot.FrameMat.SetShaderParameter("aspect", (float)(w / h));
+                slot.FrameMat.SetShaderParameter("color", col);
+                slot.FrameMat.SetShaderParameter("alpha", alpha * 0.96f);
+                slot.FrameMat.SetShaderParameter("pop", m.OnTarget ? 0.85f : 0.45f);
+                slot.FrameMat.SetShaderParameter("glow", m.OnTarget ? 1.55f : 1.35f);
+                slot.FrameMat.SetShaderParameter("pending", m.OnTarget);
+                slot.Halo.Scale = new Vector3((float)(w * 1.45 * pulse), (float)(h * 2.25 * pulse), 1f);
+                slot.HaloMat.SetShaderParameter("color", new Color(col, alpha * (m.OnTarget ? 0.58f : 0.44f)));
+                bool showNum = !Live.IsChord && !(m.OnTarget && m.HasTarget);
+                slot.Num.Visible = showNum;
+                if (showNum)
+                {
+                    string txt = open && m.OpenSolo
+                        ? I18n.T("Open string")
+                        : ((uint)m.Fret < LiveFretText.Length ? LiveFretText[m.Fret] : m.Fret.ToString());
+                    if (slot.Num.Text != txt) slot.Num.Text = txt;
+                    slot.Num.Modulate = new Color(col.Lightened(0.55f), alpha);
+                    slot.Num.OutlineModulate = new Color(0.02f, 0.03f, 0.08f, alpha * 0.92f);
+                    slot.Num.PixelSize = open && m.OpenSolo ? 0.0038f : (m.Fret >= 10 ? 0.0044f : 0.0052f);
+                }
+            }
         }
 
         void HideFrom(int gi, int ei, int bi, int _)

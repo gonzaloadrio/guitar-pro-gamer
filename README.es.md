@@ -76,7 +76,7 @@ Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al ar
 | `Core/` | `Cfg` (ajustes y progreso en JSON), `I18n` / `I18nEs` (traducciones y formateador tipo printf) |
 | `Songs/` | modelo de canción, lectores de Guitar Pro (`GpBinary`, `GpifReader`), `TrackBuilder`, acordes, catálogo, `.rsong` |
 | `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
-| `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (puntúa lo que tocas), utilidades de acordes |
+| `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (puntúa lo que tocas), `LiveMonitor` (indicador en tiempo real en el mástil y HUD), utilidades de acordes |
 | `Convert/` | lector de `.psarc`, lector de arreglos y conversor de Rocksmith |
 | `Ui/` | `Main` (raíz), `Highway3D` (el mástil 3D), `HudOverlay`, `GameScreen`, menú / biblioteca / resultados, diálogos |
 | `Tests/` | `SelfTest` (lectores, DSP, ida y vuelta, conversión `.psarc`) |

@@ -306,6 +306,7 @@ namespace GuitarProGamer
 		}
 
 		public bool Immersive => _immersive;
+		public float BottomTop => _bottom != null && _bottom.Visible ? _bottom.Position.Y : Size.Y;
 
 		public void SetStrip(bool on) { Spectro.Visible = on; }
 

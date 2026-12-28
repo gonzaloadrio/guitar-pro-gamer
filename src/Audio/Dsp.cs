@@ -230,14 +230,18 @@ namespace GuitarProGamer
             return (hi >= lo && around.Count > 0, peak, med);
         }
 
+        /// <summary>Does a single target frequency sound in the spectrum?</summary>
+        public static bool NoteHeard(Spectrum sp, double f)
+        {
+            var b = Band(sp, f);
+            return b.ok && b.peak >= Math.Max(5.0 * b.med, 0.0012);
+        }
+
         /// <summary>Do all the frequencies in freqs sound (fundamental or harmonics)?</summary>
         public static bool NotesHeard(Spectrum sp, IEnumerable<double> freqs)
         {
             foreach (var f in freqs)
-            {
-                var b = Band(sp, f);
-                if (!b.ok || b.peak < Math.Max(5.0 * b.med, 0.0012)) return false;
-            }
+                if (!NoteHeard(sp, f)) return false;
             return true;
         }
 

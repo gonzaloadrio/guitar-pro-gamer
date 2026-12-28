@@ -897,6 +897,15 @@ namespace GuitarProGamer
             { "Release the bend", "Suelta el bend" },
             { "Grace note", "Nota de adorno" },
             { "Not scored", "No puntúa" },
+            { "Show what you are playing on the fretboard", "Mostrar en el mástil lo que estás tocando" },
+            { "S%d · F%d", "C%d · T%d" },
+            { "S%d · open", "C%d · aire" },
+            { "→ +%d  (F%d)", "→ +%d  (T%d)" },
+            { "← %d  (F%d)", "← %d  (T%d)" },
+            { "← open", "← al aire" },
+            { "%d/%d strings ✔", "%d/%d cuerdas ✔" },
+            { "%d/%d strings", "%d/%d cuerdas" },
+            { "Chord", "Acorde" },
         };
     }
 }
