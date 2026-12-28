@@ -36,7 +36,7 @@ Keep each converted song in its own folder with its audio, cover and metadata. S
 ### Rocksmith packages (.psarc)
 
 1. Choose **Library → + Add songs → Import .psarc songs** and click **+ Add files**. For a whole folder, choose **Library → Manage → Convert a folder…** or drag the folder onto the window. Dropping a folder always opens the Rocksmith converter.
-2. Select **Convert the audio too** to include the backing track. The converter looks for `vgmstream-cli` using `sh`. On Windows, both must be on your `PATH` for audio extraction. With `ffmpeg` the app compresses the audio to Ogg. Otherwise it keeps a larger WAV file. You can convert the notes alone without either tool.
+2. Select **Convert the audio too** to include the backing track. Wwise Vorbis `.wem` audio is repackaged directly to `.ogg` by the built-in C# decoder (`Ww2Ogg.Core`) without needing external binaries. `vgmstream-cli` and `ffmpeg` are only used as an optional fallback for non-Vorbis `.wem` files (discovered natively on `PATH`, the app folder, and on Windows `WinGet\Links`). You can convert the notes alone by unchecking it.
 3. Click **▶ Convert**, wait for the queue to finish, then return to **Library → Filters → Playable** to find the song.
 
 The converter supports single-song packages with guitar or bass arrangements in XML or SNG. Multi-song archives such as `songs.psarc` are unsupported. **Filters → Not converted** shows packages in your songs folder and, on Linux, in the Steam DLC folder.
@@ -92,7 +92,7 @@ Playback hides the controls by default. Click to pause and show them again. **Co
 | `Songs/` | song model, Guitar Pro readers (`GpBinary`, `GpifReader`), `TrackBuilder`, chords, catalog, `.rsong` I/O |
 | `Audio/` | `AudioEngine` (amp chain on Godot buses), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (scores what you play), chord helpers |
-| `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers and converter |
+| `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers, built-in `WemDecoder` (`.wem` → `.ogg`) and converter |
 | `Ui/` | `Main` (root), `Highway3D` (the 3D highway), `HudOverlay`, `GameScreen`, menu / library / result screens, dialogs |
 | `Tests/` | `SelfTest` (parsers, DSP, round trips, `.psarc` conversion) |
 

@@ -34,27 +34,119 @@ namespace GuitarProGamer
 
         public static (string vgmstream, string ffmpeg) Tools() => (Which("vgmstream-cli", "vgmstream123"), Which("ffmpeg"));
 
-        static string Which(params string[] cands)
+        static IEnumerable<string> ToolSearchDirs()
         {
-            foreach (var c in cands)
+            var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var dirs = new List<string>();
+            void AddDir(string raw)
             {
-                try
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                string d = raw.Trim().Trim('"');
+                if (d.Length > 0 && seen.Add(d)) dirs.Add(d);
+            }
+            void AddPathEnv(string raw)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                foreach (var part in raw.Split(System.IO.Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                    AddDir(part);
+            }
+            try
+            {
+                string exeDir = OS.GetExecutablePath().GetBaseDir();
+                if (!string.IsNullOrEmpty(exeDir))
                 {
-                    using var p = Process.Start(new ProcessStartInfo("sh", new[] { "-c", $"command -v {c}" }) { RedirectStandardOutput = true, UseShellExecute = false });
-                    string o = p.StandardOutput.ReadToEnd().Trim();
-                    p.WaitForExit();
-                    if (p.ExitCode == 0 && o != "") return o;
+                    AddDir(exeDir);
+                    AddDir(System.IO.Path.Combine(exeDir, "tools"));
                 }
-                catch { }
+            }
+            catch { }
+            AddDir(AppContext.BaseDirectory);
+            AddDir(System.IO.Path.Combine(AppContext.BaseDirectory, "tools"));
+            AddPathEnv(System.Environment.GetEnvironmentVariable("PATH"));
+            if (OperatingSystem.IsWindows())
+            {
+                AddPathEnv(System.Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User));
+                AddPathEnv(System.Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine));
+                string localApp = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localApp))
+                    AddDir(System.IO.Path.Combine(localApp, "Microsoft", "WinGet", "Links"));
+            }
+            else
+            {
+                AddDir("/usr/local/bin");
+                AddDir("/opt/homebrew/bin");
+                AddDir("/usr/bin");
+                string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(home))
+                    AddDir(System.IO.Path.Combine(home, ".local", "bin"));
+            }
+            return dirs;
+        }
+
+        internal static string FindExecutable(IEnumerable<string> searchDirs, string[] extensions, params string[] names)
+        {
+            if (searchDirs == null || names == null) return "";
+            var validDirs = new List<string>();
+            foreach (var raw in searchDirs)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string dir = raw.Trim().Trim('"');
+                if (dir.Length > 0 && System.IO.Directory.Exists(dir)) validDirs.Add(dir);
+            }
+            bool useExts = extensions != null && extensions.Length > 0;
+            foreach (var name in names)
+            {
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                foreach (var dir in validDirs)
+                {
+                    if (useExts)
+                    {
+                        if (System.IO.Path.HasExtension(name))
+                        {
+                            string full = System.IO.Path.Combine(dir, name);
+                            if (System.IO.File.Exists(full)) return System.IO.Path.GetFullPath(full);
+                        }
+                        else
+                        {
+                            foreach (var ext in extensions)
+                            {
+                                string full = System.IO.Path.Combine(dir, name + ext);
+                                if (System.IO.File.Exists(full)) return System.IO.Path.GetFullPath(full);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        string full = System.IO.Path.Combine(dir, name);
+                        if (!System.IO.File.Exists(full)) continue;
+                        bool exec = true;
+                        if (!OperatingSystem.IsWindows())
+                        {
+                            try
+                            {
+                                var mode = System.IO.File.GetUnixFileMode(full);
+                                exec = (mode & (System.IO.UnixFileMode.UserExecute | System.IO.UnixFileMode.GroupExecute | System.IO.UnixFileMode.OtherExecute)) != 0;
+                            }
+                            catch { exec = true; }
+                        }
+                        if (exec) return System.IO.Path.GetFullPath(full);
+                    }
+                }
             }
             return "";
+        }
+
+        static string Which(params string[] cands)
+        {
+            string[] exts = OperatingSystem.IsWindows() ? new[] { ".exe", ".cmd", ".bat", ".com" } : Array.Empty<string>();
+            return FindExecutable(ToolSearchDirs(), exts, cands);
         }
 
         int Run(string exe, params string[] args)
         {
             try
             {
-                var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
                 foreach (var a in args) psi.ArgumentList.Add(a);
                 using var p = Process.Start(psi);
                 // Drain both pipes concurrently. A full stderr pipe can otherwise stall the batch.
@@ -495,25 +587,48 @@ namespace GuitarProGamer
         string Audio(Psarc ps, string dir)
         {
             string wem = ""; long wemN = 0;
-            foreach (var n in ps.Find("audio/", ".wem"))
+            foreach (var n in ps.Names.Where(n => n.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".wem", StringComparison.OrdinalIgnoreCase)))
             {
                 long sz = ps.SizeOf(n);
                 if (sz > wemN) { wem = n; wemN = sz; }
             }
             if (wem == "") { Warnings.Add(I18n.T("The file has no audio.")); return ""; }
-            var (vgm, ffmpeg) = _audioTools ??= Tools();
-            if (vgm == "") { Warnings.Add(I18n.T("No audio: “vgmstream-cli” is missing (install it with: yay -S vgmstream-cli-bin).")); return ""; }
             Rep(0.76, I18n.T("Extracting the audio…"));
-            string tempBase = dir.PathJoin($"audio_{Guid.NewGuid():N}");
+            string tempBase = System.IO.Path.GetFullPath(dir.PathJoin($"audio_{Guid.NewGuid():N}"));
             string wemPath = tempBase + ".wem", wav = tempBase + ".wav", ogg = tempBase + ".ogg";
             try
             {
                 using (var stream = System.IO.File.Create(wemPath))
                     if (!ps.CopyTo(wem, stream, Cancelled)) { Warnings.Add(I18n.T("Could not write the audio.")); return ""; }
-                Rep(0.80, I18n.T("Decoding the audio…"));
+                if (IsCancelled()) return "";
+                Rep(0.82, I18n.T("Decoding the audio…"));
+                bool wemOk;
+                string wemErr;
+                using (var wemStream = System.IO.File.OpenRead(wemPath))
+                    wemOk = WemDecoder.TryConvertToOgg(wemStream, ogg, out wemErr, Cancelled);
+                if (IsCancelled()) return "";
+                if (wemOk)
+                {
+                    System.IO.File.Move(ogg, dir.PathJoin("audio.ogg"), true);
+                    return "audio.ogg";
+                }
+                GD.PushWarning($"[psarc] built-in WEM decoder failed ({wemErr}); trying vgmstream fallback.");
+                var (vgm, ffmpeg) = _audioTools ??= Tools();
+                if (vgm == "")
+                {
+                    Warnings.Add(I18n.T(OperatingSystem.IsWindows()
+                        ? "Could not decode this audio format (for non-Vorbis .wem, install vgmstream-cli: winget install vgmstream.vgmstream)."
+                        : "Could not decode this audio format (for non-Vorbis .wem, install vgmstream-cli: yay -S vgmstream-cli-bin)."));
+                    return "";
+                }
                 int code = Run(vgm, "-o", wav, wemPath);
                 if (IsCancelled()) return "";
-                if (code != 0 || !System.IO.File.Exists(wav)) { Warnings.Add(I18n.T("vgmstream could not decode the audio.")); return ""; }
+                if (code != 0 || !System.IO.File.Exists(wav))
+                {
+                    GD.PushWarning($"[psarc] {System.IO.Path.GetFileName(vgm)} exited with {code}");
+                    Warnings.Add(I18n.T("vgmstream could not decode the audio."));
+                    return "";
+                }
                 if (ffmpeg == "")
                 {
                     System.IO.File.Move(wav, dir.PathJoin("audio.wav"), true);
@@ -523,7 +638,12 @@ namespace GuitarProGamer
                 Rep(0.88, I18n.T("Compressing the audio…"));
                 int c2 = Run(ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", wav, "-c:a", "libvorbis", "-threads", "1", "-q:a", "5", ogg);
                 if (IsCancelled()) return "";
-                if (c2 != 0 || !System.IO.File.Exists(ogg)) { Warnings.Add(I18n.T("ffmpeg could not compress the audio.")); return ""; }
+                if (c2 != 0 || !System.IO.File.Exists(ogg))
+                {
+                    GD.PushWarning($"[psarc] {System.IO.Path.GetFileName(ffmpeg)} exited with {c2}");
+                    Warnings.Add(I18n.T("ffmpeg could not compress the audio."));
+                    return "";
+                }
                 System.IO.File.Move(ogg, dir.PathJoin("audio.ogg"), true);
                 return "audio.ogg";
             }
