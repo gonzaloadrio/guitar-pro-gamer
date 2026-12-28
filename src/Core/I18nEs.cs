@@ -897,6 +897,16 @@ namespace GuitarProGamer
             { "Release the bend", "Suelta el bend" },
             { "Grace note", "Nota de adorno" },
             { "Not scored", "No puntúa" },
+            { "Audio driver", "Controlador de audio" },
+            { "Windows (WASAPI)", "Windows (WASAPI)" },
+            { "ASIO", "ASIO" },
+            { "Input channel", "Canal de entrada" },
+            { "ASIO panel…", "Panel ASIO…" },
+            { "No ASIO drivers found", "No se encontraron controladores ASIO" },
+            { "Could not open the ASIO driver.", "No se pudo abrir el controlador ASIO." },
+            { "%d + %d (stereo)", "%d + %d (estéreo)" },
+            { "ASIO (%d buf) · Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", "ASIO (%d buf) · Latencia de salida ≈ %.0f ms · %s · %.0f fps (a %d Hz de muestreo)" },
+            { "ASIO (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)", "ASIO (%d buf) · Latencia ≈ %.1f ms (ent %.1f + sal %.1f) · %s · %.0f fps (a %d Hz)" },
         };
     }
 }

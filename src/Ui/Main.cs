@@ -216,6 +216,7 @@ namespace GuitarProGamer
             _frame++;
             double now = SongPlayer.NowS();
             Player.Update();
+            if (Eng.ConsumeAsioReset()) Audio.RequestRestart();
             if (Audio.RestartT > 0.0 && Time.GetTicksMsec() / 1000.0 > Audio.RestartT) { Audio.RestartT = 0.0; Audio.RestartAudio(); }
             if (Eng.Running && Player.Playing && Screen == "game")
             {

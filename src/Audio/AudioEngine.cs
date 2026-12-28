@@ -56,14 +56,36 @@ namespace GuitarProGamer
         static readonly double[] GainRms = { 0.0101, 0.017, 0.047, 0.0939, 0.1319, 0.1574, 0.1727, 0.1809, 0.1852, 0.1876, 0.189 };
         const int Ring = 32768;
 
+        public const string DriverDefault = "default", DriverAsio = "asio";
+
         public Dictionary<string, double> P_ = new();
-        public bool Running, Muted;
+        public bool Running;
+        bool _muted;
+        public bool Muted
+        {
+            get => _muted;
+            set { _muted = value; _ampDsp.SetMuted(value); }
+        }
         AudioStreamPlayer _mic;
+        AsioSession _asio;
+        readonly AmpDsp _ampDsp = new();
+        readonly Vector2[] _asioScratch = new Vector2[4096];
+        readonly Vector2[] _outScratch = new Vector2[4096];
         CancellationTokenSource _routeCancel;
         Task<(bool? verified, string message)> _route;
         public bool Connecting => _route != null;
         public bool WrongInput { get; private set; }
+        public bool UsingAsio => _asio != null && _asio.Running;
+        public bool AsioHasOutput => UsingAsio && _asio.HasOutputBuffers;
+        public string ActiveAsioDriver => UsingAsio ? _asio.DriverName : "";
+        public string ActiveAsioChannel => UsingAsio ? _asio.ActiveChannelId : "";
+        public string ActiveAsioOutputChannel => UsingAsio ? _asio.ActiveOutputChannelId : "";
+        public int AsioBufferSize => UsingAsio ? _asio.BufferSize : 0;
         int _rawIdx = -1, _ampIdx = -1, _backingIdx = -1, _clickIdx = -1;
+        int _masterCapIdx = -1, _masterMuteIdx = -1;
+        bool _nudgeMixerOnStart;
+        AudioEffectCapture _masterCap;
+        AudioEffectAmplify _masterSilencer;
         AudioEffectPitchShift _backingPitch;
         AudioEffectCapture _rawCap, _outCap;
         AudioEffectAmplify _fxGate, _fxMaster;
@@ -137,6 +159,21 @@ namespace GuitarProGamer
                 AudioServer.AddBusEffect(_ampIdx, e);
             _specIn = AudioServer.GetBusEffectInstance(_rawIdx, 1) as AudioEffectSpectrumAnalyzerInstance;
             _specOut = AudioServer.GetBusEffectInstance(_ampIdx, 9) as AudioEffectSpectrumAnalyzerInstance;
+
+            // Master capture + silencer bridge Godot's Click/Backing/SongPreview into ASIO output.
+            for (int i = AudioServer.GetBusEffectCount(0) - 1; i >= 0; i--)
+            {
+                string rn = AudioServer.GetBusEffect(0, i)?.ResourceName ?? "";
+                if (rn == "GpgMasterCap" || rn == "GpgMasterMute") AudioServer.RemoveBusEffect(0, i);
+            }
+            _masterCap = new AudioEffectCapture { BufferLength = 0.2f, ResourceName = "GpgMasterCap" };
+            _masterCapIdx = AudioServer.GetBusEffectCount(0);
+            AudioServer.AddBusEffect(0, _masterCap);
+            AudioServer.SetBusEffectEnabled(0, _masterCapIdx, false);
+            _masterSilencer = new AudioEffectAmplify { VolumeDb = -100f, ResourceName = "GpgMasterMute" };
+            _masterMuteIdx = AudioServer.GetBusEffectCount(0);
+            AudioServer.AddBusEffect(0, _masterSilencer);
+            AudioServer.SetBusEffectEnabled(0, _masterMuteIdx, false);
         }
 
         public void SetParam(string k, double v) { P_[k] = v; ApplyParams(); }
@@ -163,6 +200,7 @@ namespace GuitarProGamer
             _fxMaster.VolumeDb = P_["master"] > 0.0 ? (float)(20.0 * Math.Log10(Math.Max(m, 0.0001)) + 12.0) : -80f;
             _gateThr = P_["gate"] / 10.0 * 0.02 * 1.4;
             ApplyGateDb();
+            _ampDsp.SetParams(P_, Muted);
         }
 
         void ApplyGateDb() => _fxGate.VolumeDb = (float)(_trimDb + _gateDb);
@@ -183,15 +221,97 @@ namespace GuitarProGamer
 
         public string[] InputDevices() => AudioServer.GetInputDeviceList();
         public string[] OutputDevices() => AudioServer.GetOutputDeviceList();
+        public AsioDriverInfo[] AsioDrivers() => AsioSession.ListDrivers();
+        public AsioChannelDesc[] AsioInputChannels() => UsingAsio ? _asio.InputChannels : Array.Empty<AsioChannelDesc>();
+        public AsioChannelDesc[] AsioOutputChannels() => UsingAsio ? _asio.OutputChannels : Array.Empty<AsioChannelDesc>();
+        public double AsioInputLatency() => UsingAsio ? _asio.InputLatencySeconds : 0.0;
+        public double AsioOutputLatency() => UsingAsio ? _asio.OutputLatencySeconds : 0.0;
+        public double AsioRoundtripLatency() => UsingAsio ? _asio.InputLatencySeconds + _asio.OutputLatencySeconds : 0.0;
+        public void OpenAsioControlPanel() => _asio?.OpenControlPanel();
+        public bool ConsumeAsioReset()
+        {
+            bool reset = _asio != null && _asio.ConsumeResetRequest();
+            if (reset) _nudgeMixerOnStart = true;
+            return reset;
+        }
+
+        void SetMasterBridgeEnabled(bool enabled)
+        {
+            if (_masterCapIdx >= 0) AudioServer.SetBusEffectEnabled(0, _masterCapIdx, enabled);
+            if (_masterMuteIdx >= 0) AudioServer.SetBusEffectEnabled(0, _masterMuteIdx, enabled);
+            _masterCap?.ClearBuffer();
+        }
 
         /// <summary>Returns "" if all is well, or an error message.</summary>
-        public string Start(string inputDev, string outputDev)
+        public string Start(string inputDev, string outputDev, string driverMode = DriverDefault, string asioChannel = "0", string asioOutChannel = "0+1")
         {
             Stop();
             FramesIn = 0; AbsMaxIn = 0.0;
-            GD.Print($"[audio] start: requested input='{inputDev}' output='{outputDev}'");
+            GD.Print($"[audio] start: mode='{driverMode}' requested input='{inputDev}' output='{outputDev}' ch='{asioChannel}' outCh='{asioOutChannel}'");
 
+            if (driverMode == DriverAsio && AsioSession.IsSupported)
+            {
+                if (_nudgeMixerOnStart)
+                {
+                    _nudgeMixerOnStart = false;
+                    // Re-open Godot's WASAPI mixer after a hardware sample-rate reset so Click/Backing stay alive.
+                    try
+                    {
+                        var outs = AudioServer.GetOutputDeviceList();
+                        string cur = AudioServer.OutputDevice;
+                        if (outs.Length > 0 && cur != "Default") AudioServer.OutputDevice = "Default";
+                    }
+                    catch { }
+                }
+
+                IntPtr hwnd = IntPtr.Zero;
+                try { hwnd = (IntPtr)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle); }
+                catch { hwnd = IntPtr.Zero; }
+
+                _asio = new AsioSession();
+                double preferredRate = AudioServer.GetMixRate() > 0 ? AudioServer.GetMixRate() : 48000.0;
+                string asioErr = _asio.Start(
+                    new AsioConfig
+                    {
+                        DriverName = inputDev,
+                        InputChannelSpec = string.IsNullOrWhiteSpace(asioChannel) ? "0" : asioChannel,
+                        OutputChannelSpec = string.IsNullOrWhiteSpace(asioOutChannel) ? "0+1" : asioOutChannel,
+                        EnableOutput = true,
+                        PreferredSampleRate = preferredRate,
+                    },
+                    hwnd,
+                    rate =>
+                    {
+                        _ampDsp.Prepare(rate);
+                        _ampDsp.SetParams(P_, Muted);
+                    },
+                    (inBufs, inCount, outBufs, outCount, frames) =>
+                        _ampDsp.Process(inBufs[0], inCount >= 2 ? inBufs[1] : null, inCount, outBufs[0], outCount >= 2 ? outBufs[1] : null, frames));
+                if (asioErr != "")
+                {
+                    GD.Print($"[audio] ASIO start failed: {asioErr}");
+                    _asio.Dispose();
+                    _asio = null;
+                    return I18n.T("Could not open the ASIO driver.");
+                }
+
+                SetMasterBridgeEnabled(_asio.HasOutputBuffers);
+                if (_rawIdx >= 0) AudioServer.SetBusMute(_rawIdx, true);
+                if (_ampIdx >= 0) AudioServer.SetBusMute(_ampIdx, true);
+                GD.Print($"[audio]   ASIO duplex driver='{_asio.DriverName}' in='{_asio.ActiveChannelId}' out='{_asio.ActiveOutputChannelId}' rate={_asio.SampleRate} Hz buf={_asio.BufferSize} inLat={_asio.InputLatencySeconds * 1000.0:F1} ms outLat={_asio.OutputLatencySeconds * 1000.0:F1} ms total={(_asio.InputLatencySeconds + _asio.OutputLatencySeconds) * 1000.0:F1} ms");
+                if (!_asio.HasOutputBuffers)
+                    GD.Print("[audio]   ASIO driver has no active output buffers; guitar monitoring disabled.");
+                Running = true;
+                StartedAt = Time.GetTicksMsec() / 1000.0;
+                LastSignal = 0;
+                _gateOpen = true; _gateDb = 0.0;
+                ApplyGateDb();
+                return "";
+            }
+
+            SetMasterBridgeEnabled(false);
             AudioServer.OutputDevice = outputDev != "" ? outputDev : "Default";
+            if (_rawIdx >= 0) { AudioServer.SetBusEffectEnabled(_rawIdx, 0, true); AudioServer.SetBusMute(_rawIdx, false); }
             bool checkRoute = OS.GetName() == "Linux" && AudioServer.GetDriverName() == "PulseAudio"
                 && inputDev != "" && inputDev != "Default" && PulseInput.Available;
             // Do not request a second asynchronous device switch while routing the
@@ -230,12 +350,15 @@ namespace GuitarProGamer
             _route = null;
         }
 
-        public override void _ExitTree() => CancelRoute();
+        public override void _ExitTree() => Stop();
 
         public void Stop()
         {
             CancelRoute();
             Running = WrongInput = false;
+            if (_asio != null) { _asio.Dispose(); _asio = null; }
+            SetMasterBridgeEnabled(false);
+            if (_rawIdx >= 0) { AudioServer.SetBusEffectEnabled(_rawIdx, 0, true); AudioServer.SetBusMute(_rawIdx, false); }
             Array.Clear(_ring["in"]);
             Array.Clear(_ring["out"]);
             if (_mic != null) { _mic.Stop(); _mic.QueueFree(); _mic = null; }
@@ -244,17 +367,20 @@ namespace GuitarProGamer
             InPeak = 0; OutPeak = 0;
         }
 
-        void Push(string which, Vector2[] frames)
+        void Push(string which, Vector2[] frames) => Push(which, frames, frames.Length);
+
+        void Push(string which, Vector2[] frames, int count)
         {
             var r = _ring[which];
             int w = _wpos[which];
-            foreach (var f in frames)
+            for (int i = 0; i < count; i++)
             {
+                var f = frames[i];
                 r[w] = (f.X + f.Y) * 0.5f;
                 if (++w >= Ring) w = 0;
             }
             _wpos[which] = w;
-            if (which == "in") FramesIn += frames.Length;
+            if (which == "in") FramesIn += count;
         }
 
         /// <summary>Test hook: feeds synthetic input samples as if they came from the guitar.</summary>
@@ -312,8 +438,8 @@ namespace GuitarProGamer
         /// <summary>Returns a sample-rate-scaled mono window matching the duration of samplesAt48k at 48 kHz.</summary>
         public float[] SnapshotWindow(string which, int samplesAt48k) => Snapshot(which, WindowSize(samplesAt48k));
 
-        public double OutputLatency() => AudioServer.GetOutputLatency();
-        public double MixRate() => AudioServer.GetMixRate();
+        public double OutputLatency() => UsingAsio && _asio.HasOutputBuffers ? _asio.OutputLatencySeconds : AudioServer.GetOutputLatency();
+        public double MixRate() => UsingAsio ? _asio.SampleRate : AudioServer.GetMixRate();
 
         public override void _Process(double dt)
         {
@@ -329,10 +455,61 @@ namespace GuitarProGamer
                 _outCap.ClearBuffer();
             }
             if (WrongInput) return;
-            int n = _rawCap.GetFramesAvailable();
-            if (n > 0)
+            if (UsingAsio)
             {
-                var fr = _rawCap.GetBuffer(n);
+                _asio.RefreshLatenciesIfNeeded();
+                bool gotIn = false;
+                double pk = 0;
+                for (int iter = 0; iter < 4; iter++)
+                {
+                    int n = _asio.ReadInput(_asioScratch);
+                    if (n <= 0) break;
+                    gotIn = true;
+                    Push("in", _asioScratch, n);
+                    for (int i = 0; i < n; i++)
+                        pk = Math.Max(pk, Math.Max(Math.Abs(_asioScratch[i].X), Math.Abs(_asioScratch[i].Y)));
+                    if (n < _asioScratch.Length) break;
+                }
+                if (gotIn)
+                {
+                    AbsMaxIn = Math.Max(AbsMaxIn, pk);
+                    InPeak = Math.Max(InPeak * 0.9, pk);
+                }
+                else InPeak *= 0.9;
+
+                bool gotOut = false;
+                double po = 0;
+                for (int iter = 0; iter < 4; iter++)
+                {
+                    int m = _asio.ReadOutput(_outScratch);
+                    if (m <= 0) break;
+                    gotOut = true;
+                    Push("out", _outScratch, m);
+                    for (int i = 0; i < m; i++)
+                        po = Math.Max(po, Math.Max(Math.Abs(_outScratch[i].X), Math.Abs(_outScratch[i].Y)));
+                    if (m < _outScratch.Length) break;
+                }
+                if (gotOut) OutPeak = Math.Max(OutPeak * 0.9, po);
+                else OutPeak *= 0.9;
+
+                if (_asio.HasOutputBuffers && _masterCap != null)
+                {
+                    int avail = _masterCap.GetFramesAvailable();
+                    if (avail > 0)
+                    {
+                        var gm = _masterCap.GetBuffer(avail);
+                        _asio.WriteGameAudio(gm, gm.Length, AudioServer.GetMixRate());
+                    }
+                }
+
+                double asioNow = Time.GetTicksMsec() / 1000.0;
+                if (InPeak > 0.002) LastSignal = asioNow;
+                return;
+            }
+            int rawN = _rawCap.GetFramesAvailable();
+            if (rawN > 0)
+            {
+                var fr = _rawCap.GetBuffer(rawN);
                 Push("in", fr);
                 double pk = 0;
                 foreach (var f in fr) pk = Math.Max(pk, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
@@ -340,10 +517,10 @@ namespace GuitarProGamer
                 InPeak = Math.Max(InPeak * 0.9, pk);
             }
             else InPeak *= 0.9;
-            int m = _outCap.GetFramesAvailable();
-            if (m > 0)
+            int outM = _outCap.GetFramesAvailable();
+            if (outM > 0)
             {
-                var fo = _outCap.GetBuffer(m);
+                var fo = _outCap.GetBuffer(outM);
                 Push("out", fo);
                 double po = 0;
                 foreach (var f in fo) po = Math.Max(po, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
@@ -365,6 +542,27 @@ namespace GuitarProGamer
         /// <summary>Spectrum column (dB) with n logarithmic bands between fmin and fmax.</summary>
         public float[] SpectrumColumn(string which, int n, double fmin = 70.0, double fmax = 5000.0)
         {
+            if (UsingAsio)
+            {
+                var (buf, len) = RentSnapshotWindow(which, 4096);
+                Spectrum sp;
+                try { sp = Dsp.ComputeSpectrum(buf.AsSpan(0, len), MixRate()); }
+                finally { ArrayPool<float>.Shared.Return(buf); }
+                var ao = new float[n];
+                if (sp.Mag == null || sp.Mag.Length == 0 || sp.Df <= 0) return ao;
+                double prevF = fmin;
+                for (int i = 0; i < n; i++)
+                {
+                    double f1 = fmin * Math.Pow(fmax / fmin, (double)(i + 1) / n);
+                    int lo = Math.Clamp((int)Math.Floor(prevF / sp.Df), 0, sp.Mag.Length - 1);
+                    int hi = Math.Clamp((int)Math.Ceiling(f1 / sp.Df), lo, sp.Mag.Length - 1);
+                    float peak = 0f;
+                    for (int k = lo; k <= hi; k++) if (sp.Mag[k] > peak) peak = sp.Mag[k];
+                    ao[i] = (float)(20.0 * Math.Log10(Math.Max(peak, 1e-9)));
+                    prevF = f1;
+                }
+                return ao;
+            }
             var inst = which == "in" ? _specIn : _specOut;
             var o = new float[n];
             if (inst == null) return o;

@@ -261,6 +261,113 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void AsioChecks()
+        {
+            GD.Print("== asio");
+            var formats = new[]
+            {
+                (AsioSampleType.Int16LSB, 1e-3f),
+                (AsioSampleType.Int24LSB, 1e-5f),
+                (AsioSampleType.Int32LSB, 1e-5f),
+                (AsioSampleType.Float32LSB, 1e-6f),
+                (AsioSampleType.Float64LSB, 1e-6f),
+                (AsioSampleType.Int32LSB16, 1e-3f),
+                (AsioSampleType.Int32LSB18, 1e-4f),
+                (AsioSampleType.Int32LSB20, 1e-4f),
+                (AsioSampleType.Int32LSB24, 1e-5f),
+                (AsioSampleType.Int16MSB, 1e-3f),
+                (AsioSampleType.Int24MSB, 1e-5f),
+                (AsioSampleType.Int32MSB, 1e-5f),
+                (AsioSampleType.Float32MSB, 1e-6f),
+            };
+            float[] input = { -1.0f, -0.5f, 0.0f, 0.25f, 0.99f };
+            foreach (var (fmt, tol) in formats)
+            {
+                int bps = AsioSampleConvert.BytesPerSample(fmt);
+                var raw = new byte[input.Length * bps];
+                var output = new float[input.Length];
+                AsioSampleConvert.WriteFromFloat(fmt, input, raw, input.Length);
+                AsioSampleConvert.ReadToFloat(fmt, raw, output, input.Length);
+                bool ok = Enumerable.Range(0, input.Length).All(i => Math.Abs(output[i] - input[i]) <= tol);
+                Check(ok, $"asio sample round trip {fmt}");
+            }
+
+            var ring = new AsioRingBuffer(4);
+            ring.WriteMono(new[] { 0.1f, 0.2f, 0.3f }, 3);
+            var outBuf = new Vector2[2];
+            int got = ring.Read(outBuf, 2);
+            Check(got == 2 && Math.Abs(outBuf[0].X - 0.1f) < 1e-6f && Math.Abs(outBuf[1].Y - 0.2f) < 1e-6f, "asio ring partial read");
+            ring.WriteStereo(new[] { 0.4f, 0.5f, 0.6f, 0.7f }, new[] { -0.4f, -0.5f, -0.6f, -0.7f }, 4);
+            Check(ring.Dropped == 1, "asio ring overflow counts dropped frames");
+            var wrap = new Vector2[4];
+            got = ring.Read(wrap, 4);
+            Check(got == 4 && Math.Abs(wrap[0].X - 0.3f) < 1e-6f && Math.Abs(wrap[1].X - 0.4f) < 1e-6f &&
+                Math.Abs(wrap[1].Y + 0.4f) < 1e-6f && Math.Abs(wrap[3].X - 0.6f) < 1e-6f, "asio ring wrap-around stereo");
+            ring.Clear();
+            Check(ring.Dropped == 0 && ring.Read(wrap, 4) == 0, "asio ring clear");
+
+            var chans = new[]
+            {
+                new AsioChannelDesc(0, true, "Analogue 1", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(1, true, "Analogue 2", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(2, true, "SPDIF L", AsioSampleType.Int32LSB, 1),
+            };
+            var choices = AsioChannelChoice.BuildInputChoices(chans);
+            Check(choices.Count == 4 && choices[0].Id == "0" && choices[2].Id == "2" && choices[3].Id == "0+1", "asio channel choices mono and stereo pairs");
+            var pair = AsioChannelChoice.Resolve(chans, "0+1");
+            Check(pair.IsStereo && pair.Left == 0 && pair.Right == 1, "asio channel resolve stereo pair");
+            var fallback = AsioChannelChoice.Resolve(chans, "99");
+            Check(!fallback.IsStereo && fallback.Left == 0 && fallback.Id == "0", "asio channel resolve out-of-range fallback");
+            var badPair = AsioChannelChoice.Resolve(chans, "1+9");
+            Check(!badPair.IsStereo && badPair.Left == 0, "asio channel resolve invalid pair fallback");
+
+            var outMono = AsioChannelChoice.BuildOutputChoices(new[] { new AsioChannelDesc(0, false, "Mono Out", AsioSampleType.Int32LSB, 0) });
+            Check(outMono.Count == 1 && outMono[0].Id == "0" && !outMono[0].IsStereo, "asio output choices single mono");
+            var outDescs = new[]
+            {
+                new AsioChannelDesc(0, false, "Out 1", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(1, false, "Out 2", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(2, false, "Out 3", AsioSampleType.Int32LSB, 1),
+                new AsioChannelDesc(3, false, "Out 4", AsioSampleType.Int32LSB, 1),
+            };
+            var outPairs = AsioChannelChoice.BuildOutputChoices(outDescs);
+            Check(outPairs.Count == 2 && outPairs[0].Id == "0+1" && outPairs[1].Id == "2+3", "asio output choices stereo pairs");
+            var outFallback = AsioChannelChoice.ResolveOutput(outDescs, "9+10");
+            Check(outFallback.IsStereo && outFallback.Left == 0 && outFallback.Right == 1 && outFallback.Id == "0+1", "asio output resolve fallback");
+
+            foreach (double sr in new[] { 44100.0, 48000.0, 96000.0 })
+            {
+                foreach (string preset in new[] { "Clean", "Crunch", "Metal" })
+                {
+                    var dsp = new AmpDsp();
+                    dsp.Prepare(sr);
+                    var prm = new System.Collections.Generic.Dictionary<string, double>();
+                    foreach (var p in AudioEngine.Params) prm[p.key] = p.def;
+                    foreach (var kv in AudioEngine.Presets[preset]) prm[kv.Key] = kv.Value;
+                    dsp.SetParams(prm, false);
+                    var inL = new float[2048];
+                    var outL = new float[2048];
+                    var outR = new float[2048];
+                    for (int i = 0; i < inL.Length; i++) inL[i] = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 110.0 * i / sr));
+                    dsp.Process(inL, null, 1, outL, outR, inL.Length);
+                    bool bounded = true;
+                    float peak = 0f;
+                    for (int i = 0; i < outL.Length; i++)
+                    {
+                        if (!float.IsFinite(outL[i]) || !float.IsFinite(outR[i]) || MathF.Abs(outL[i]) > 0.9501f || MathF.Abs(outR[i]) > 0.9501f)
+                            bounded = false;
+                        peak = MathF.Max(peak, MathF.Max(MathF.Abs(outL[i]), MathF.Abs(outR[i])));
+                    }
+                    Check(bounded && peak > 0.01f, $"amp dsp {preset} at {sr} Hz bounded peak={peak:F3}");
+
+                    dsp.SetMuted(true);
+                    dsp.Process(inL, null, 1, outL, outR, inL.Length);
+                    float tailPeak = MathF.Max(MathF.Abs(outL[^1]), MathF.Abs(outR[^1]));
+                    Check(tailPeak < 1e-4f, $"amp dsp {preset} mute ramp at {sr} Hz");
+                }
+            }
+        }
+
         void AttackChecks()
         {
             GD.Print("== repeated notes");
@@ -548,6 +655,7 @@ namespace GuitarProGamer
             SongFolderChecks();
             TuningChecks();
             NavChecks();
+            AsioChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();
