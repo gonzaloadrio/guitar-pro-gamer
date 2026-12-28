@@ -253,14 +253,14 @@ namespace GuitarProGamer
                 string dir = bas.PathJoin(name);
                 for (int k = 2; DirAccess.DirExistsAbsolute(dir); k++) dir = bas.PathJoin($"{name}{k}");
                 if (DirAccess.MakeDirRecursiveAbsolute(dir) != Error.Ok) return I18n.F("Could not write %s", dir);
-                path = dir.PathJoin("cancion.rsong");
+                path = dir.PathJoin(SongFolder.PackageFile);
             }
             else if (Godot.FileAccess.FileExists(path) && !Godot.FileAccess.FileExists(path + ".bak"))
                 DirAccess.CopyAbsolute(path, path + ".bak");
             string err = SongIO.Save(song, path);
             if (err != "") return err;
             song.Path = path;
-            if (path.GetFile() == "cancion.rsong") SongIO.SaveMeta(song, path.GetBaseDir());
+            if (SongFolder.IsPackage(path)) SongIO.SaveMeta(song, path);
             return "";
         }
 

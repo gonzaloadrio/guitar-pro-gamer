@@ -21,7 +21,11 @@ namespace GuitarProGamer
         {
             try
             {
-                using var f = Godot.FileAccess.Open("user://" + FName(name), Godot.FileAccess.ModeFlags.Read);
+                string path = "user://" + FName(name);
+                // Godot uses the application name for user://. Read the previous profile on upgrade.
+                if (!Godot.FileAccess.FileExists(path))
+                    path = (OS.GetUserDataDir() + " .NET").PathJoin(FName(name));
+                using var f = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
                 if (f == null) return new JsonObject();
                 return JsonNode.Parse(f.GetAsText()) as JsonObject ?? new JsonObject();
             }

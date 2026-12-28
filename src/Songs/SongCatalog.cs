@@ -188,16 +188,16 @@ namespace GuitarProGamer
     public class BestInfo { public int Stars, Acc, Plays, Score; }
 
     /// <summary>List of all available songs (examples, Guitar Pro files and converted .psarc songs)
-    /// with their data for the search box. Keeps a cache in user://catalogo.json to open fast.</summary>
+    /// with their data for the search box. Keeps a cache in user://catalog.json to open fast.</summary>
     public static class SongCatalog
     {
         static readonly string[] GpExt = { "gp3", "gp4", "gp5", "gpx", "gp" };
-        const string Cache = "user://catalogo.json";
+        const string Cache = "user://catalog.json";
 
-        /// <summary>Progress key of a song (converted songs are all named “cancion.rsong”; they are told apart by their folder).</summary>
+        /// <summary>Progress key of a song (converted songs are identified by their containing folder).</summary>
         public static string KeyFor(string path)
         {
-            if (path.GetFile() == "cancion.rsong") return path.GetBaseDir().GetFile() + ".rsong";
+            if (SongFolder.IsPackage(path)) return path.GetBaseDir().GetFile() + ".rsong";
             return path.GetFile();
         }
 
@@ -324,7 +324,7 @@ namespace GuitarProGamer
         {
             if (path.GetExtension().ToLowerInvariant() == "rsong")
             {
-                string mp = path.GetBaseDir().PathJoin("cancion.meta.json");
+                string mp = System.IO.Path.ChangeExtension(path, "meta.json");
                 if (Godot.FileAccess.FileExists(mp))
                     try { if (JsonNode.Parse(Godot.FileAccess.GetFileAsString(mp)) is JsonObject j && j["title"] != null) return j; } catch { }
             }

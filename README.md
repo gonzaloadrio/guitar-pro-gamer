@@ -1,19 +1,65 @@
-# Guitar Pro Gamer .NET
+# Guitar Pro Gamer
 
-C# / Godot 4.7 (.NET) port of [`guitar-pro-gamer`](../../guitar-pro-gamer), with a new **3D Rocksmith-style play screen**.
+[Download the latest release](https://github.com/wencesbc/guitar-pro-gamer/releases/latest) · [Guía en español](README.es.md)
 
-Guitar amp + viewer + game to learn Guitar Pro songs with your real guitar (plug it into the audio interface):
-the notes and chords travel down a neon fretboard towards the hit plane, the app listens to your guitar (pitch / chord
-detection) and scores you.
+Practice Guitar Pro songs with a real guitar. Follow notes and chords down a 3D fretboard, hear the guide track, and get feedback on pitch and timing. The app includes a guitar amp, a tuner and a chord change trainer.
 
-* Formats: `.gp3 .gp4 .gp5 .gpx .gp` (also drag & drop) and converted songs (`.rsong`). All your songs live in one folder, `GuitarProGamer/songs` inside your music folder (change it under **Manage**): the examples shipped with the app are copied there, and so are conversions and any file or folder you add or drop. The library also lists Rocksmith `.psarc` packages found there and in the Steam `dlc` folder on Linux. Under **Filters**, choose **Playable** or **Not converted**. Conversion reads guitar or bass arrangements in XML or, if there is none, in the compiled SNG format of official packages. Packages that bundle several songs (such as `songs.psarc`) are not supported.
-* Modes: *Listen and watch*, *Learn* (waits for you) and *Challenge* (timing + pitch scoring, stars, XP and levels).
-* Built-in amp with presets, guided tuner, chord-change trainer, spectrogram, loop of bars, speed control, backing audio for converted songs.
-* Languages: English and Spanish (Settings).
+## Start playing
 
-## Run
+1. Download the archive for your system and extract the entire folder. The runtime is included.
+2. Connect your guitar to an audio interface. In **Settings**, select the input and allow microphone access. You can listen to a song without connecting a guitar.
+3. Choose **Start lesson** for open strings, or open **Library** to pick a song. Use **Start here** for single-note tracks up to fret 5 that average at most 100 notes per minute.
+4. Choose **My level** to let the app select a track. You can override **Auto** for each song and level. **Preview** plays the recording or guide notes at normal speed and leaves your practice position intact.
 
-Requirements: Godot 4.7 **.NET** (`godot-mono`), the .NET SDK (10) and PulseAudio / PipeWire.
+| Platform | Open after extracting |
+| --- | --- |
+| Linux x64 | Run `./GuitarProGamer.x86_64` from the extracted folder. |
+| Windows x64 | Open `GuitarProGamer.exe`. |
+| macOS Intel or Apple Silicon | Open `Guitar Pro Gamer.app`. |
+
+Windows builds are unsigned. The macOS app has an ad hoc signature and has not been notarized by Apple.
+
+**English is the default language.** Choose **Settings → Language → Español** to switch to Spanish. The app remembers your choice. The `--lang=en` and `--lang=es` launch arguments override it for one session.
+
+## Import songs
+
+If your songs are in a ZIP archive, extract it first. To try a single song, drag a Guitar Pro file onto the app window. The app copies it into your library and opens it.
+
+### Guitar Pro and converted songs
+
+1. Open **Library → + Add songs**.
+2. Choose **Add files…** for one or more `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` or `.rsong` files. For an entire collection, choose **Add folder** and select the extracted folder. The app searches its subfolders too.
+3. Search for the song by title or artist. Select a track or leave **Auto** selected, then choose **Listen**, **Learn** or **Play**.
+
+Keep each converted song in its own folder with its audio, cover and metadata. Select `song.rsong` to copy the whole package. Older packages still work.
+
+### Rocksmith packages (.psarc)
+
+1. Choose **Library → + Add songs → Import .psarc songs** and click **+ Add files**. For a whole folder, choose **Library → Manage → Convert a folder…** or drag the folder onto the window. Dropping a folder always opens the Rocksmith converter.
+2. Select **Convert the audio too** to include the backing track. The converter looks for `vgmstream-cli` using `sh`. On Windows, both must be on your `PATH` for audio extraction. With `ffmpeg` the app compresses the audio to Ogg. Otherwise it keeps a larger WAV file. You can convert the notes alone without either tool.
+3. Click **▶ Convert**, wait for the queue to finish, then return to **Library → Filters → Playable** to find the song.
+
+The converter supports single-song packages with guitar or bass arrangements in XML or SNG. Multi-song archives such as `songs.psarc` are unsupported. **Filters → Not converted** shows packages in your songs folder and, on Linux, in the Steam DLC folder.
+
+### Find a missing song
+
+Clear the search and filters, then choose **Library → Manage → Rescan** and close the dialog. Use **Restore hidden songs** if you previously hid a song. Click **Open folder** to see where the app stores its copies. The default is `GuitarProGamer/songs` inside your music folder. **Change folder…** sets a new library location. Importing leaves your original files in place.
+
+## Practice modes
+
+- **Listen** plays the selected track without scoring. The colored tail behind a fret number shows how long to hold the note. Pick repeated notes again unless they are tied, shown in parentheses.
+- **Learn** waits for each note or chord. The backing track keeps playing if you hit within 200 ms of the target. The results show how many targets you completed, got right on the first try or skipped.
+- **Play** in the library starts **Challenge**, which scores timing and pitch. The combo meter celebrates five hits. At 10, 20 and 30 hits it unlocks ×2, ×3 and ×4 for subsequent notes. A miss or wrong note breaks the streak. Full runs from the beginning with the original track at 100% speed or faster qualify for records. Practice runs still earn XP.
+
+Select a bar in the results chart and choose **Practice** to repeat it in Learn with a bar of context on each side when available.
+
+## Bundled lessons
+
+The four lessons in [`songs/`](songs/) are **Open Strings**, **Ode to Joy (Easy, Two Strings)**, **Basic Chords (Em, Am, D, G)** and **Easy Road (Basic Chords)**. The last lesson includes separate strumming and melody tracks.
+
+## Build from source
+
+Use Godot 4.7.2 with .NET support and the .NET 10 SDK. On Linux, use PulseAudio or PipeWire for audio.
 
 ```
 dotnet build                      # or open GuitarProGamer.sln in Rider and build
@@ -27,10 +73,15 @@ godot-mono --path .               # or open the project in the Godot editor
 
 ## Controls
 
+Playback hides the controls by default. Click to pause and show them again. **Controls** opens track selection, bar navigation, visual aids and volume controls.
+
+* `H` hear the target in Learn · `N` skip it · `T` tuner.
+* `L` loop the current bar or leave the loop · `R` restart the song or loop.
+* Enable guitar navigation in **Settings** to use the first and sixth strings to move backward and forward on pause and results screens. Strum to select.
+
 * `Space` play / pause · `Esc` pause menu · `Ctrl+F` search songs.
 * The colored tail behind a fret number shows how long to let the string ring. Pick each repeated note again unless it is tied (shown in parentheses).
 * Drag up/down over the highway to move through the song · mouse wheel = one beat · `Ctrl` + wheel = note spacing.
-* In the library or song search, choose **Preview** to see a miniature fretboard at normal speed and hear the recording or the selected track’s guide notes. Pause, drag the timeline or open the **Bar** menu to jump to a section. **Close** or `Esc` returns to the song card without changing your practice session.
 * Bar strip (top): click = jump, drag = choose a block to repeat, double-click = clear it.
 
 ## Code layout (`src/`)
@@ -47,21 +98,31 @@ godot-mono --path .               # or open the project in the Godot editor
 
 Shaders live in `shaders/` (neon gems, frames, floor, animated backdrop and menu poster lighting).
 Menu styling lives in `src/Ui/Stage.cs` and `src/Ui/UiSkin.cs`. The artwork and Fira Sans fonts ship in `art/` with the [font license](art/OFL.txt).
-The UI is built in code (no `.tscn` per screen); `scenes/Main.tscn` only hosts the `Main` node.
+The UI is built in code. `scenes/Main.tscn` only hosts the `Main` node.
+
+The [UI and UX audit](docs/ui-ux-audit.md) records observations from an earlier development build.
 
 ## Tests
 
-```
+Run the following commands from the repository root on Linux. Use an isolated profile so the tests leave your songs and progress untouched.
+
+```bash
+export GPG_TEST=1
+export XDG_DATA_HOME="$(mktemp -d)"
+godot-mono --headless --path . -- --library-test
+godot-mono --headless --path . -- --practice-test
+godot-mono --headless --max-fps 100 --path . -- --timing-test
+godot-mono --headless --max-fps 100 --path . -- --repeat-test
 godot-mono --headless --path . res://scenes/SelfTest.tscn                      # parsers, DSP, round trips
 # Queue of 10,001 files, cancellation, 2,000 synthetic conversions and filtering
-XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 120 --path . -- --converter-test
+godot-mono --headless --max-fps 120 --path . -- --converter-test
 godot-mono --headless --path . res://scenes/SelfTest.tscn -- "--convert=song.psarc --audio"
 
 # simulated student feeding synthetic guitar audio through the real judge (needs a display; xvfb works)
-GPG_TEST=1 xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --simaudio --screen=game   # Challenge
-GPG_TEST=1 xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --simwait  --screen=game   # Learn
+xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --simaudio --screen=game   # Challenge
+xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --simwait  --screen=game   # Learn
 # screenshots
-xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --screen=game --song=res://canciones/03_camino_facil_acordes_basicos.gp5 --event=40 --back=1200 --shot=/tmp/a.png --frames=60
+xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --screen=game --song=res://songs/03_easy_road_basic_chords.gp5 --event=40 --back=1200 --shot=/tmp/a.png --frames=60
 ```
 `GPG_TEST=1` makes the app use `test_*.json` files so your real progress is untouched.
 Other debug flags: `--lang=en|es --dlg=amp|tuner|trainer|settings|options|pause|conv|manager|search|audio --measure=N --mode=0|1|2 --sim --result --preview`.

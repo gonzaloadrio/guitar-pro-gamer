@@ -78,7 +78,7 @@ namespace GuitarProGamer
                 await Frame();
                 dialog.Open();
                 frames = await Until(() => !cancel.Visible);
-                Require(updates == 1 && Summary(I18n.F("%d with problems.", count)) && File.Exists(Path.Combine(dialog.OutDir, "exercise", "cancion.rsong")),
+                Require(updates == 1 && Summary(I18n.F("%d with problems.", count)) && File.Exists(Path.Combine(dialog.OutDir, "exercise", "song.rsong")),
                     $"mixed batch completed across {frames} frames, single refresh");
                 Require(scroll.FindChildren("*", "Button", true, false)
                     .OfType<Button>().Count(b => b.IsVisibleInTree() && b.Text == I18n.T("▶ Open")) == 1, "recycled open button");
@@ -145,11 +145,11 @@ namespace GuitarProGamer
                 await Until(() => list.GetRoot().GetChildCount() == exercises + 1);
                 Require(list.GetSelected() != null, "filter and restore large library");
                 string imported = Directory.CreateDirectory(Path.Combine(root, "import", "extra")).FullName;
-                File.Copy(Path.Combine(dialog.OutDir, "exercise", "cancion.rsong"), Path.Combine(imported, "cancion.rsong"));
+                File.Copy(Path.Combine(dialog.OutDir, "exercise", "song.rsong"), Path.Combine(imported, "song.rsong"));
                 var add = app.Lib.GetChildren().OfType<FileDialog>().Single(d => d.Title == I18n.T("Add the songs of a folder"));
                 add.EmitSignal(FileDialog.SignalName.DirSelected, Path.Combine(root, "import"));
                 await Until(() => list.GetRoot().GetChildCount() == exercises + 2);
-                Require(File.Exists(Path.Combine(dialog.OutDir, "extra", "cancion.rsong")), "background import into the songs folder");
+                Require(File.Exists(Path.Combine(dialog.OutDir, "extra", "song.rsong")), "background import into the songs folder");
                 await Until(() => !SongCatalog.Analyzing);
                 tree.Quit();
             }
