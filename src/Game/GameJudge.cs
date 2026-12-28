@@ -357,7 +357,7 @@ namespace GuitarProGamer
             return raw;
         }
 
-        public void CheckReto()
+        public void CheckChallenge()
         {
             if (!Player.HasSync || Player.Track == null || Player.Pi < Player.Pre.Count) return;
             SpeedChanged();
@@ -409,7 +409,7 @@ namespace GuitarProGamer
             }
             foreach (var o in onsets.ToList())
             {
-                string id = $"reto_{o.Idx}";
+                string id = $"challenge_{o.Idx}";
                 var notes = tr.Events[o.Idx].Playable();
                 if (!o.Sent)
                 {

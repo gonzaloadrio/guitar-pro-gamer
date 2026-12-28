@@ -23,11 +23,16 @@ namespace GuitarProGamer
 
         public static void Setup()
         {
-            var l = Cfg.GetS("lang", "");
-            if (!Langs.ContainsKey(l)) l = OS.GetLocaleLanguage() == "es" ? "es" : "en";
-            foreach (var a in OS.GetCmdlineUserArgs())
-                if (a.StartsWith("--lang=")) l = a.Substring(7);
-            Lang = l;
+            Lang = ResolveLanguage(Cfg.GetS("lang", "en"), OS.GetCmdlineUserArgs());
+            TranslationServer.SetLocale(Lang);
+        }
+
+        internal static string ResolveLanguage(string saved, IEnumerable<string> args)
+        {
+            string language = Langs.ContainsKey(saved) ? saved : "en";
+            foreach (var arg in args)
+                if (arg.StartsWith("--lang=") && Langs.ContainsKey(arg[7..])) language = arg[7..];
+            return language;
         }
 
         public static void SetLang(string l)
@@ -35,6 +40,7 @@ namespace GuitarProGamer
             if (!Langs.ContainsKey(l)) return;
             Cfg.Set("lang", l);
             Lang = l;
+            TranslationServer.SetLocale(l);
         }
 
         public static string T(string s) => Lang == "es" && I18nEs.T.TryGetValue(s, out var v) ? v : s;

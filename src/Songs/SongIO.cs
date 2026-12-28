@@ -101,9 +101,9 @@ namespace GuitarProGamer
         }
 
         /// <summary>Summary data for the search box, next to the song.</summary>
-        public static void SaveMeta(SSong song, string dir)
+        public static void SaveMeta(SSong song, string path)
         {
-            using var f = Godot.FileAccess.Open(dir.PathJoin("cancion.meta.json"), Godot.FileAccess.ModeFlags.Write);
+            using var f = Godot.FileAccess.Open(System.IO.Path.ChangeExtension(path, "meta.json"), Godot.FileAccess.ModeFlags.Write);
             f?.StoreString(SongCatalog.MetaOf(song).ToJsonString());
         }
     }
@@ -120,6 +120,11 @@ namespace GuitarProGamer
             try
             {
                 if (ext == "rsong") return SongIO.LoadFile(path);
+                if (ext == "gp5")
+                {
+                    string lesson = SongFolder.UpdatedLesson(path);
+                    if (lesson != path) return GpBinary.ParseBytes(Godot.FileAccess.GetFileAsBytes(lesson), path);
+                }
                 if (ext is "gp3" or "gp4" or "gp5") return GpBinary.Parse(path);
                 return GpifReader.Parse(path);
             }

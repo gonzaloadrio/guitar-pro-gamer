@@ -10,7 +10,7 @@ namespace GuitarProGamer
     public class DebugHooks
     {
         readonly Main app;
-        string _shot = ""; int _frames = 40; string _dlg = ""; bool _sim; int _measure = -1; bool _auto; int _event = -1; bool _result, _simAudio, _wait; string _simSong = "res://canciones/01_oda_a_la_alegria.gp5"; double _waitSince = -1; int _waitIdx = -1;
+        string _shot = ""; int _frames = 40; string _dlg = ""; bool _sim; int _measure = -1; bool _auto; int _event = -1; bool _result, _simAudio, _wait; string _simSong = "res://songs/01_ode_to_joy.gp5"; double _waitSince = -1; int _waitIdx = -1;
         // simulated student with synthetic audio (port of tests/sim_game.gd)
         readonly List<(double[] f, int n0)> _tones = new(); readonly HashSet<int> _played = new(); double _last; bool _simStarted; int _finishedAt = -1; readonly HashSet<int> _printed = new();
         static readonly Dictionary<int, (double dt, int semis, double cents)?> Plan = new() { [10] = (-0.090, 0, 0.0), [11] = (0.150, 0, 0.0), [12] = (0.0, 2, 0.0), [13] = null, [14] = (0.0, 0, -35.0) }; double _back = 300;
@@ -54,7 +54,7 @@ namespace GuitarProGamer
                 {
                     timingTest = _simAudio = _wait = true;
                     StartScreen = "game";
-                    _simSong = "res://canciones/00_cuerdas_al_aire.gp5";
+                    _simSong = "res://songs/00_open_strings.gp5";
                 }
                 else if (arg == "--simwait") { _simAudio = true; _wait = true; }
                 else if (arg == "--sim") _sim = true;
@@ -366,7 +366,7 @@ namespace GuitarProGamer
                     break;
                 case 6:
                     app.Menu.GuitarMove(GuitarNav.Move.Enter);
-                    Require(app.Screen == "game" && app.Mode == 1 && app.Player.Playing && app.Song.Path.EndsWith("00_cuerdas_al_aire.gp5"), "first lesson");
+                    Require(app.Screen == "game" && app.Mode == 1 && app.Player.Playing && app.Song.Path.EndsWith("00_open_strings.gp5"), "first lesson");
                     app.ShowScreen("menu");
                     break;
                 case 9:
@@ -497,9 +497,9 @@ namespace GuitarProGamer
                 require(!GodotObject.IsInstanceValid(searchPreview) && !GodotObject.IsInstanceValid(recorded), "release preview players and viewports");
                 require(before == (app.Song, app.Player.Track, app.Player.Pos, app.ProgressKey, app.Sess.Score), "preview preserves practice state");
                 var search = app.Lib.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().First(l => l.IsVisibleInTree());
-                search.Text = "oda alegria";
+                search.Text = "ode joy";
                 search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
-                require(app.Screen == "game" && app.Song.Path.EndsWith("01_oda_a_la_alegria.gp5"), "search and play without accents");
+                require(app.Screen == "game" && app.Song.Path.EndsWith("01_ode_to_joy.gp5"), "search and play a bundled song");
                 app.GetTree().Quit();
             }
             catch (Exception ex) { GD.PushError(ex.ToString()); app.GetTree().Quit(1); }
@@ -579,7 +579,7 @@ namespace GuitarProGamer
             if (frame == 9 && _result)
             {
                 var rs = new RunSummary { Acc = 93.4, Stars = 3, Score = 14250, MaxCombo = 42, Counts = new() { ["perfect"] = 30, ["good"] = 10, ["ok"] = 3, ["wrong"] = 1, ["miss"] = 2 }, Record = true, LevelUp = 2,
-                    Title = "Oda a la alegría", Artist = "Beethoven", Track = "Guitarra", PrevAcc = 80, XpBefore = 1800, XpAfter = 16050, Lvl = 3, LvlLo = 8000, LvlHi = 18000, Full = true };
+                    Title = "Ode to Joy", Artist = "Beethoven", Track = "Guitar", PrevAcc = 80, XpBefore = 1800, XpAfter = 16050, Lvl = 3, LvlLo = 8000, LvlHi = 18000, Full = true };
                 for (int i = 1; i <= 24; i++) rs.Meas.Add((i, i % 7 == 0 ? 55 : i % 5 == 0 ? -1 : i % 3 == 0 ? 78 : 96));
                 app.ShowResult(rs);
             }

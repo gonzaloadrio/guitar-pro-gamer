@@ -135,7 +135,7 @@ namespace GuitarProGamer
             switch (act)
             {
                 case "continue": ShowScreen("game"); Game.TogglePlay(); break;
-                case "lesson": PlayFromLibrary(SongFolder.Example("00_cuerdas_al_aire.gp5"), 1); break;
+                case "lesson": PlayFromLibrary(SongFolder.Example("00_open_strings.gp5"), 1); break;
                 case "library": ShowScreen("lib"); break;
                 case "tuner": Dialogs.Tuner.OpenTuner(); break;
                 case "trainer": Dialogs.Trainer.Open(); break;
@@ -220,7 +220,7 @@ namespace GuitarProGamer
             if (Eng.Running && Player.Playing && Screen == "game")
             {
                 if (Mode == 1) Judge.CheckWait();
-                else if (Mode == 2) Judge.CheckReto();
+                else if (Mode == 2) Judge.CheckChallenge();
             }
             if (Player.Playing && Player.Waiting) Judge.CheckLearnDeadline();
             Audio.UpdateBacking();

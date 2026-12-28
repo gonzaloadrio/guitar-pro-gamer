@@ -1,6 +1,8 @@
-# Guitar Pro Gamer .NET
+# Guitar Pro Gamer
 
-Port a C# / Godot 4.7 (.NET) de [`guitar-pro-gamer`](../../guitar-pro-gamer), con una **pantalla de juego 3D al estilo Rocksmith**.
+[English documentation](README.md) · [Descargar la última versión](https://github.com/wencesbc/guitar-pro-gamer/releases/latest)
+
+La aplicación se inicia en inglés. Selecciona **Settings → Language → Español** para cambiar de idioma. La aplicación recuerda tu elección.
 
 Ampli de guitarra + visor + juego para aprender canciones de Guitar Pro con tu guitarra de verdad (enchufada a la interfaz de audio):
 las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, la app escucha tu guitarra (detección de nota / acorde) y te puntúa.
@@ -12,7 +14,7 @@ las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, 
 
 ## Arranque
 
-Necesitas Godot 4.7 **.NET** (`godot-mono`), el SDK de .NET (10) y PulseAudio / PipeWire.
+Necesitas Godot 4.7.2 con soporte para **.NET** (`godot-mono`), el SDK de .NET (10) y PulseAudio / PipeWire.
 
 ```
 dotnet build                      # o abre GuitarProGamer.sln en Rider y compila
@@ -33,7 +35,7 @@ Elige **Mi nivel** para que el juego seleccione una versión. El desplegable **A
 
 Pulsa **Vista previa** en la ficha para ver el mástil en miniatura al 100 % de velocidad. Oirás la grabación si está disponible o las notas guía de la pista elegida. Puedes pausar, arrastrar la barra o abrir **Compás** para saltar a una sección. Pulsa **Cerrar** o `Esc` para volver a la ficha sin alterar la partida.
 
-La ficha muestra la afinación y los trastes o diagramas de acordes. En **Aprender**, el modo inicial, la canción espera a que toques cada nota. **Tocar** sigue el ritmo y puntúa. **Escuchar** reproduce la canción sin puntuar. El menú **•••** reúne la edición y la gestión del archivo.
+La ficha muestra la afinación y los trastes o diagramas de acordes. En **Aprender**, el modo inicial, la canción espera a que toques cada nota. **Tocar** inicia **Reto**, que sigue el ritmo y puntúa. **Escuchar** reproduce la canción sin puntuar. El menú **•••** reúne la edición y la gestión del archivo.
 
 Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al archivo `.rsong` seleccionado.
 

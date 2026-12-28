@@ -94,9 +94,14 @@ namespace GuitarProGamer
         void SongFolderChecks()
         {
             GD.Print("== songs folder");
+            Check(I18n.ResolveLanguage("", []) == "en" && I18n.ResolveLanguage("bad", []) == "en", "default to English");
+            Check(I18n.ResolveLanguage("es", []) == "es" && I18n.ResolveLanguage("es", ["--lang=en"]) == "en" &&
+                I18n.ResolveLanguage("en", ["--lang=es", "--lang=bad"]) == "es", "saved language and valid command-line overrides");
+            Check(LibraryTracks.SearchText("café") == LibraryTracks.SearchText("cafe"), "search ignores accents");
             string root = System.IO.Directory.CreateTempSubdirectory("gpg-folder-").FullName;
             string songs = root.PathJoin("songs"), outside = root.PathJoin("outside"), converted = outside.PathJoin("band_song");
             System.IO.Directory.CreateDirectory(converted);
+            Check(SongFolder.PackagePath(converted).GetFile() == "song.rsong", "new packages use English filenames");
             System.IO.File.WriteAllText(outside.PathJoin("tune.gp5"), "one");
             System.IO.File.WriteAllText(converted.PathJoin("cancion.rsong"), "{}");
             System.IO.File.WriteAllText(converted.PathJoin("audio.ogg"), "audio");
@@ -112,7 +117,12 @@ namespace GuitarProGamer
                 Check(SongFolder.Import(outside.PathJoin("tune.gp5")).GetFile() == "tune (2).gp5", "a different song with the same name is kept");
                 Check(SongFolder.Import(songs.PathJoin("tune.gp5")) == songs.PathJoin("tune.gp5"), "a song of the folder is not copied again");
                 Check(SongCatalog.KeyFor(songs.PathJoin("loose.rsong")) == "loose.rsong" &&
+                    SongCatalog.KeyFor(songs.PathJoin("band_song/song.rsong")) == "band_song.rsong" &&
                     SongCatalog.KeyFor(songs.PathJoin("band_song/cancion.rsong")) == "band_song.rsong", "progress keys");
+                Check(SongFolder.PackagePath(converted).GetFile() == "cancion.rsong", "update existing packages in place");
+                string old = songs.PathJoin("00_cuerdas_al_aire.gp5");
+                System.IO.File.WriteAllText(old, "edited");
+                Check(SongFolder.UpdatedLesson(old) == old, "leave a customized lesson untouched");
             }
             finally
             {
@@ -235,7 +245,7 @@ namespace GuitarProGamer
             // save, audio and reload
             string dir = ProjectSettings.GlobalizePath("user://edit_test");
             DirAccess.MakeDirRecursiveAbsolute(dir);
-            song.Path = dir.PathJoin("cancion.rsong");
+            song.Path = dir.PathJoin("song.rsong");
             Check(SongEdit.Save(song) == "", "saved");
             string wav = dir.PathJoin("src.wav");
             var w = new AudioStreamWav { Format = AudioStreamWav.FormatEnum.Format16Bits, MixRate = 8000, Data = new byte[16000] };
@@ -542,7 +552,7 @@ namespace GuitarProGamer
             RepeatedTargetChecks();
             LearnMotionChecks();
             PracticeChecks();
-            var exercise = SongLoader.Load("res://canciones/02_acordes_basicos.gp5").song;
+            var exercise = SongLoader.Load("res://songs/02_basic_chords.gp5").song;
             var stats = SongStats.Compute(exercise);
             var cached = SongStats.FromJson(System.Text.Json.Nodes.JsonNode.Parse(stats.ToJson().ToJsonString()).AsObject());
             Check(cached != null && cached.Tracks[0].Tuning.SequenceEqual(stats.Tracks[0].Tuning) &&
@@ -551,13 +561,31 @@ namespace GuitarProGamer
             Check(cached != null && cached.Tracks[0].FretMask == stats.Tracks[0].FretMask &&
                 cached.Tracks[0].ChordNames.SetEquals(stats.Tracks[0].ChordNames), "cache keeps frets and chord filter data");
             GD.Print("== songs");
-            foreach (var f in DirAccess.GetFilesAt("res://canciones"))
+            var titles = new System.Collections.Generic.Dictionary<string, string>
             {
-                var (song, err) = SongLoader.Load("res://canciones/" + f);
+                ["00_open_strings.gp5"] = "Open Strings",
+                ["01_ode_to_joy.gp5"] = "Ode to Joy (Easy, Two Strings)",
+                ["02_basic_chords.gp5"] = "Basic Chords (Em, Am, D, G)",
+                ["03_easy_road_basic_chords.gp5"] = "Easy Road (Basic Chords)"
+            };
+            foreach (var f in DirAccess.GetFilesAt("res://songs"))
+            {
+                var (song, err) = SongLoader.Load("res://songs/" + f);
                 Check(song != null && song.Tracks.Count > 0, $"{f}: {(song != null ? $"{song.Title} · {song.Tracks.Count} tracks · {song.Tracks[0].Events.Count} events · {song.Tracks[0].Measures.Count} bars · bpm {song.BpmAt(1000)}" : err)}");
                 if (song != null)
                 {
                     var t = song.Tracks[0];
+                    if (titles.Remove(f, out var title))
+                    {
+                        Check(song.Title == title, "English lesson title");
+                        if (f.StartsWith("03_"))
+                        {
+                            Check(song.Tracks.Select(tr => tr.Name).SequenceEqual(new[] { "Chords (Strumming)", "Melody (Single Notes)" }), "English track names");
+                            Check(t.Measures.Where(m => m.Marker != "").Select(m => m.Marker).SequenceEqual(
+                                new[] { "Intro", "Verse 1", "Chorus", "Bridge", "Verse 2", "Final Chorus", "Outro" }), "English section names");
+                        }
+                        else Check(t.Name == "Guitar", "English guitar track");
+                    }
                     Check(t.Events.All(e => e.Notes.Count > 0 && e.Notes.All(n => n.String >= 1 && n.String <= t.Tuning.Count)), "notes sane");
                     int chords = t.Events.Count(e => e.Chord != "");
                     GD.Print($"       chords named: {chords}, first: {string.Join(" ", t.Events.Take(6).Select(e => e.Chord + ":" + string.Join("/", e.Playable().Select(n => n.String + "-" + n.Fret))))}");
@@ -567,6 +595,7 @@ namespace GuitarProGamer
                     Check(s2 != null && s2.Tracks[0].Events.Count == t.Events.Count, "rsong round trip");
                 }
             }
+            Check(titles.Count == 0, "all four bundled lessons are available");
             GD.Print("== dsp");
             double fs = 48000;
             foreach (double f0 in new[] { 82.41, 110.0, 196.0, 329.63 })

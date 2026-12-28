@@ -346,7 +346,7 @@ namespace GuitarProGamer
                 }
             if (Library.Count == 0)
             {
-                string first = SongFolder.Example("01_oda_a_la_alegria.gp5");
+                string first = SongFolder.Example("01_ode_to_joy.gp5");
                 if (Godot.FileAccess.FileExists(first)) LoadSongFile(first);
             }
             else ActivateSong(Math.Clamp(Cfg.GetI("song_index", 0), 0, Library.Count - 1));

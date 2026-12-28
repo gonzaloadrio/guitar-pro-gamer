@@ -7,7 +7,7 @@ using Godot;
 namespace GuitarProGamer
 {
     /// <summary>Converts a .psarc into a game song:
-    ///   folder/name/cancion.rsong (notes, chords, bars, tempo), audio.ogg, portada.png.
+    ///   folder/name/song.rsong (notes, chords, bars, tempo), audio.ogg, cover.png.
     /// Meant to run in a thread: Report(fraction, text) and Cancelled() are called from there.</summary>
     public class RsConverter
     {
@@ -157,10 +157,10 @@ namespace GuitarProGamer
             else Warnings.Add(I18n.T("No audio: audio conversion is turned off."));
             if (IsCancelled()) return "cancelled";
             Rep(0.97, I18n.T("Saving the song…"));
-            OutFile = dir.PathJoin("cancion.rsong");
+            OutFile = SongFolder.PackagePath(dir);
             string e2 = SongIO.Save(song, OutFile);
             if (e2 != "") return e2;
-            SongIO.SaveMeta(song, dir);
+            SongIO.SaveMeta(song, OutFile);
             Rep(1.0, I18n.T("Done"));
             return "";
         }
@@ -488,8 +488,8 @@ namespace GuitarProGamer
             using var img = new Image();
             if (img.LoadDdsFromBuffer(ps.Read(best)) != Error.Ok) return "";
             if (img.IsCompressed()) img.Decompress();
-            img.SavePng(dir.PathJoin("portada.png"));
-            return "portada.png";
+            img.SavePng(dir.PathJoin("cover.png"));
+            return "cover.png";
         }
 
         string Audio(Psarc ps, string dir)
@@ -544,7 +544,7 @@ namespace GuitarProGamer
             var o = new System.Text.StringBuilder();
             foreach (char ch in s)
                 o.Append((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ? ch : '_');
-            return o.Length > 0 ? o.ToString() : "cancion";
+            return o.Length > 0 ? o.ToString() : "song";
         }
     }
 }

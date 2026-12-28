@@ -31,7 +31,7 @@ namespace GuitarProGamer
             foreach (string path in files)
             {
                 string stem = Path.GetFileNameWithoutExtension(path);
-                bool Converted(string name) => File.Exists(Path.Combine(output, RsConverter.Slug(name), "cancion.rsong"));
+                bool Converted(string name) => File.Exists(SongFolder.PackagePath(Path.Combine(output, RsConverter.Slug(name))));
                 if (Converted(stem)) continue;
                 if (stem.EndsWith("_m") || stem.EndsWith("_p"))
                 {
