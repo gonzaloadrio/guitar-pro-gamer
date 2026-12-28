@@ -12,6 +12,10 @@ namespace GuitarProGamer
         OptionButton _preset; Label _presetLbl; LineEdit _name;
         readonly Dictionary<string, VSlider> _sliders = new(); readonly Dictionary<string, Label> _labels = new();
         readonly List<string> _presetNames = new();
+        CheckBox _bypassAmp;
+        VBoxContainer _vstList;
+        Label _vstEmpty;
+        int _lastVstVer = -1;
 
         public AmpDialog(Main a) : base(a, I18n.T("Amp and sounds"), new Vector2(946, 0))
         {
@@ -23,18 +27,20 @@ namespace GuitarProGamer
             {
                 string nm = _presetNames[(int)i];
                 app.Eng.SetPreset(nm); Cfg.Set("preset", nm); SyncKnobs();
+                ApplyPresetVst(nm);
             };
             FillPresets();
             Body.AddChild(UiSkin.Row(Stage.Heading(I18n.T("Preset"), 20, Stage.Mint), _preset, _presetLbl));
             var mixer = UiSkin.Row();
             mixer.AddThemeConstantOverride("separation", 4);
             Body.AddChild(mixer);
+            int sliderH = VstRack.IsSupported ? 168 : 218;
             foreach (var (key, label, _) in AudioEngine.Params)
             {
                 bool outer = key is "input" or "master";
                 var ink = outer ? Stage.Flame : Stage.Mint;
                 var s = new VSlider { MinValue = 0, MaxValue = 10, Step = .1, Value = app.Eng.P_[key],
-                    CustomMinimumSize = new Vector2(60, 218), SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+                    CustomMinimumSize = new Vector2(60, sliderH), SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
                     TooltipText = I18n.T(label) };
                 s.AddThemeStyleboxOverride("grabber_area", UiSkin.Box(ink, null, 2, 0, Vector4.Zero));
                 s.AddThemeStyleboxOverride("grabber_area_highlight", UiSkin.Box(ink.Lightened(.15f), null, 2, 0, Vector4.Zero));
@@ -69,12 +75,114 @@ namespace GuitarProGamer
             var delete = UiSkin.Btn(I18n.T("Delete"), DeletePreset, "trash");
             delete.AddThemeColorOverride("icon_normal_color", UiSkin.Red);
             Body.AddChild(UiSkin.Row(_name, save, UiSkin.Spacer(false, 20), delete));
+            if (VstRack.IsSupported)
+            {
+                Body.AddChild(new HSeparator());
+                _bypassAmp = new CheckBox
+                {
+                    Text = I18n.T("Bypass built-in amp"),
+                    ButtonPressed = app.Eng.BypassBaseAmp,
+                    FocusMode = FocusModeEnum.None,
+                    TooltipText = I18n.T("Send clean guitar DI directly to VST3 plugins (for Guitar Rig, Neural DSP, NAM…)"),
+                };
+                _bypassAmp.Toggled += v => { app.Eng.BypassBaseAmp = v; Cfg.Set("vst_bypass_amp", v); };
+                var addVst = UiSkin.Btn(I18n.T("+ Add VST3…"), () => app.Dialogs.VstPicker.Open());
+                var vstHead = UiSkin.Row(Stage.Heading(I18n.T("VST3 plugins"), 18, Stage.Mint), UiSkin.Spacer(), _bypassAmp, addVst);
+                _vstList = UiSkin.Col(6);
+                _vstEmpty = UiSkin.Lbl(I18n.T("No VST3 plugins loaded. Add effects or amp sims to chain after the amp."), 13, Stage.Muted);
+                _vstList.AddChild(_vstEmpty);
+                var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 112), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                scroll.AddChild(_vstList);
+                _vstList.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                Body.AddChild(Stage.Group(UiSkin.Col(8, vstHead, scroll), new Vector4(12, 10, 12, 10)));
+            }
             UpdatePresetLabel();
         }
 
         JsonObject ParamsNode() { var o = new JsonObject(); foreach (var kv in app.Eng.P_) o[kv.Key] = kv.Value; return o; }
 
         JsonObject UserPresets() => Cfg.GetNode("user_presets") as JsonObject ?? new JsonObject();
+        JsonObject UserPresetVsts() => Cfg.GetNode("user_preset_vst") as JsonObject ?? new JsonObject();
+
+        void ApplyPresetVst(string nm)
+        {
+            if (!VstRack.IsSupported || UserPresetVsts()[nm] is not JsonObject pv) return;
+            bool bypass = pv["bypass"] != null && pv["bypass"].AsValue().TryGetValue<bool>(out bool b) && b;
+            app.Eng.BypassBaseAmp = bypass;
+            Cfg.Set("vst_bypass_amp", bypass, false);
+            _bypassAmp?.SetPressedNoSignal(bypass);
+            var cfgs = VstRack.FromJson(pv["rack"]);
+            _ = LoadAndPersistVstAsync(cfgs);
+        }
+
+        async System.Threading.Tasks.Task LoadAndPersistVstAsync(List<VstSlotConfig> cfgs)
+        {
+            await app.Eng.Vst.LoadConfigsAsync(cfgs);
+            await PersistVstRackAsync();
+        }
+
+        public async System.Threading.Tasks.Task PersistVstRackAsync()
+        {
+            if (!VstRack.IsSupported) return;
+            var cfgs = await app.Eng.Vst.CaptureConfigsAsync();
+            Cfg.SetNode("vst_rack", VstRack.ToJson(cfgs), false);
+            Cfg.Set("vst_bypass_amp", app.Eng.BypassBaseAmp);
+        }
+
+        public void RefreshVstList()
+        {
+            if (_vstList == null) return;
+            _lastVstVer = app.Eng.Vst.Version;
+            foreach (var c in _vstList.GetChildren()) c.QueueFree();
+            var slots = app.Eng.Vst.SnapshotInfo();
+            if (slots.Count == 0)
+            {
+                _vstEmpty = UiSkin.Lbl(I18n.T("No VST3 plugins loaded. Add effects or amp sims to chain after the amp."), 13, Stage.Muted);
+                _vstList.AddChild(_vstEmpty);
+                return;
+            }
+            double sr = app.Eng.MixRate();
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var s = slots[i];
+                string id = s.Id;
+                var chk = new CheckBox { ButtonPressed = s.Enabled, FocusMode = FocusModeEnum.None };
+                chk.Toggled += v => { app.Eng.Vst.SetSlotEnabled(id, v); _ = PersistVstRackAsync(); };
+                string title = $"{i + 1}. {s.Name}";
+                var nameLbl = UiSkin.Lbl(title, 14, s.Error != "" ? UiSkin.Red : s.Enabled ? Stage.Paper : Stage.Muted);
+                nameLbl.ClipText = true;
+                nameLbl.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                nameLbl.TooltipText = s.Path;
+                string stTxt = s.Loading ? I18n.T("Loading…")
+                    : s.Error != "" ? I18n.T(s.Error)
+                    : s.LatencySamples > 0 && sr > 0 ? I18n.F("Ready · %.1f ms", s.LatencySamples * 1000.0 / sr)
+                    : I18n.T("Ready");
+                var stLbl = UiSkin.Lbl(stTxt, 12, s.Error != "" ? UiSkin.Red : s.Loading ? Stage.Gold : Stage.Mint);
+                var uiBtn = UiSkin.Btn(I18n.T(s.EditorOpen ? "Close UI" : "Open UI"), () => _ = TogglePluginUiAsync(id));
+                uiBtn.Disabled = !s.Ready;
+                uiBtn.CustomMinimumSize = new Vector2(104, 32);
+                var upBtn = UiSkin.Btn("↑", () => { app.Eng.Vst.MoveSlot(id, -1); RefreshVstList(); _ = PersistVstRackAsync(); });
+                upBtn.Disabled = i == 0; upBtn.CustomMinimumSize = new Vector2(32, 32);
+                var dnBtn = UiSkin.Btn("↓", () => { app.Eng.Vst.MoveSlot(id, 1); RefreshVstList(); _ = PersistVstRackAsync(); });
+                dnBtn.Disabled = i == slots.Count - 1; dnBtn.CustomMinimumSize = new Vector2(32, 32);
+                var rmBtn = UiSkin.Btn("×", () => _ = RemovePluginAsync(id));
+                rmBtn.AddThemeColorOverride("font_color", UiSkin.Red); rmBtn.CustomMinimumSize = new Vector2(32, 32);
+                _vstList.AddChild(UiSkin.Row(chk, nameLbl, stLbl, uiBtn, upBtn, dnBtn, rmBtn));
+            }
+        }
+
+        async System.Threading.Tasks.Task TogglePluginUiAsync(string id)
+        {
+            await app.Eng.Vst.ToggleEditorAsync(id);
+            RefreshVstList();
+        }
+
+        async System.Threading.Tasks.Task RemovePluginAsync(string id)
+        {
+            await app.Eng.Vst.RemoveSlotAsync(id);
+            RefreshVstList();
+            await PersistVstRackAsync();
+        }
 
         void FillPresets()
         {
@@ -121,8 +229,27 @@ namespace GuitarProGamer
             var d = new JsonObject();
             foreach (var (k, _, _) in AudioEngine.Params) if (k != "input" && k != "master") d[k] = app.Eng.P_[k];
             up[nm] = d;
-            Cfg.SetNode("user_presets", up); Cfg.Set("preset", nm);
+            Cfg.SetNode("user_presets", up, false); Cfg.Set("preset", nm, false);
+            if (VstRack.IsSupported) _ = SavePresetVstAsync(nm);
+            else Cfg.SaveSettings();
             FillPresets(); UpdatePresetLabel();
+        }
+
+        async System.Threading.Tasks.Task SavePresetVstAsync(string nm)
+        {
+            var cfgs = await app.Eng.Vst.CaptureConfigsAsync();
+            var pvs = UserPresetVsts();
+            if (cfgs.Count > 0 || app.Eng.BypassBaseAmp)
+            {
+                pvs[nm] = new JsonObject { ["bypass"] = app.Eng.BypassBaseAmp, ["rack"] = VstRack.ToJson(cfgs) };
+            }
+            else
+            {
+                pvs.Remove(nm);
+            }
+            Cfg.SetNode("user_preset_vst", pvs, false);
+            Cfg.SetNode("vst_rack", VstRack.ToJson(cfgs), false);
+            Cfg.SaveSettings();
         }
 
         void DeletePreset()
@@ -131,11 +258,151 @@ namespace GuitarProGamer
             var up = UserPresets();
             if (AudioEngine.Presets.ContainsKey(nm) || !up.ContainsKey(nm)) return;
             up.Remove(nm);
-            Cfg.SetNode("user_presets", up); Cfg.Set("preset", "Clean");
+            var pvs = UserPresetVsts();
+            pvs.Remove(nm);
+            Cfg.SetNode("user_presets", up, false);
+            Cfg.SetNode("user_preset_vst", pvs, false);
+            Cfg.Set("preset", "Clean");
             FillPresets(); UpdatePresetLabel();
         }
 
-        public override void OnOpen() { SyncKnobs(); }
+        public override void OnOpen()
+        {
+            SyncKnobs();
+            _bypassAmp?.SetPressedNoSignal(app.Eng.BypassBaseAmp);
+            RefreshVstList();
+        }
+
+        public override void OnClose()
+        {
+            if (VstRack.IsSupported && app.Eng.Vst.SlotCount > 0) _ = PersistVstRackAsync();
+        }
+
+        public override void Tick(double now, int frame)
+        {
+            if (VstRack.IsSupported && app.Eng.Vst.Version != _lastVstVer) RefreshVstList();
+        }
+    }
+
+    // ==================================================================== vst3 plugin picker
+    public partial class VstPickerDialog : ModalWindow
+    {
+        readonly LineEdit _filter;
+        readonly ItemList _list;
+        readonly Label _status;
+        readonly Button _addBtn, _scanBtn;
+        readonly FileDialog _browse;
+        readonly List<OwnVST3Host.PluginDescriptor> _all = new();
+        readonly List<OwnVST3Host.PluginDescriptor> _shown = new();
+        bool _scanning;
+
+        public VstPickerDialog(Main a) : base(a, I18n.T("Add VST3 plugin"), new Vector2(680, 480))
+        {
+            _filter = new LineEdit { PlaceholderText = I18n.T("Filter plugins…"), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            _filter.TextChanged += _ => ApplyFilter();
+            _scanBtn = UiSkin.Btn(I18n.T("Rescan"), () => _ = ScanAsync(true));
+            var browseBtn = UiSkin.Btn(I18n.T("Browse .vst3…"), OpenFileBrowser, "folder");
+            Body.AddChild(UiSkin.Row(_filter, _scanBtn, browseBtn));
+            _list = new ItemList { CustomMinimumSize = new Vector2(0, 300), SizeFlagsVertical = SizeFlags.ExpandFill };
+            _list.ItemActivated += idx => AddSelected((int)idx);
+            _list.ItemSelected += _ => _addBtn.Disabled = false;
+            Body.AddChild(_list);
+            _status = UiSkin.Lbl("", 13, Stage.Muted);
+            _status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            _addBtn = UiSkin.Btn(I18n.T("Add"), () => { if (_list.GetSelectedItems().Length > 0) AddSelected(_list.GetSelectedItems()[0]); });
+            _addBtn.Disabled = true;
+            Stage.ActionStyle(_addBtn, 18);
+            Body.AddChild(UiSkin.Row(_status, _addBtn));
+
+            _browse = new FileDialog
+            {
+                Theme = app.Theme,
+                FileMode = OperatingSystem.IsMacOS() ? FileDialog.FileModeEnum.OpenDir : FileDialog.FileModeEnum.OpenAny,
+                Access = FileDialog.AccessEnum.Filesystem,
+                Title = I18n.T("Select a VST3 plugin"),
+                Filters = new[] { "*.vst3 ; VST3 plugins" },
+                UseNativeDialog = false,
+            };
+            _browse.FileSelected += p => AddPath(p, VstRack.DefaultPluginName(p));
+            _browse.DirSelected += p => AddPath(p, VstRack.DefaultPluginName(p));
+            AddChild(_browse);
+        }
+
+        void OpenFileBrowser()
+        {
+            string[] dirs = OwnVST3Host.OwnVst3Wrapper.GetDefaultVst3Directories();
+            string first = dirs.FirstOrDefault(System.IO.Directory.Exists) ?? "";
+            if (first != "") _browse.CurrentDir = first;
+            _browse.PopupCenteredRatio(0.7f);
+        }
+
+        public override void OnOpen()
+        {
+            _filter.Text = "";
+            if (_all.Count == 0) _ = ScanAsync(false);
+            else ApplyFilter();
+        }
+
+        async System.Threading.Tasks.Task ScanAsync(bool force)
+        {
+            if (_scanning) return;
+            _scanning = true;
+            _scanBtn.Disabled = true;
+            _status.Text = I18n.T("Scanning VST3 plugins…");
+            try
+            {
+                var found = await VstRack.ScanPluginsAsync();
+                _all.Clear();
+                _all.AddRange(found);
+                ApplyFilter();
+            }
+            finally
+            {
+                _scanning = false;
+                _scanBtn.Disabled = false;
+            }
+        }
+
+        void ApplyFilter()
+        {
+            string q = _filter.Text.Trim();
+            _list.Clear();
+            _shown.Clear();
+            foreach (var p in _all)
+            {
+                if (q != "" && !p.Name.Contains(q, StringComparison.OrdinalIgnoreCase) && !p.Vendor.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                _shown.Add(p);
+                string label = string.IsNullOrWhiteSpace(p.Vendor) ? p.Name : $"{p.Name}  ·  {p.Vendor}";
+                if (p.IsInstrument) label += "  [Synth]";
+                _list.AddItem(label);
+            }
+            _addBtn.Disabled = _shown.Count == 0;
+            if (_shown.Count > 0) _list.Select(0);
+            _status.Text = _all.Count == 0
+                ? I18n.T("No VST3 plugins found in standard folders. Use “Browse .vst3…” to pick one.")
+                : I18n.F("%d plugins found", _shown.Count);
+        }
+
+        void AddSelected(int idx)
+        {
+            if (idx < 0 || idx >= _shown.Count) return;
+            var p = _shown[idx];
+            AddPath(p.Identifier, p.Name);
+        }
+
+        void AddPath(string path, string name)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            Close();
+            _ = AddAndPersistAsync(path, name);
+        }
+
+        async System.Threading.Tasks.Task AddAndPersistAsync(string path, string name)
+        {
+            await app.Eng.Vst.AddPluginAsync(path, name);
+            await app.Dialogs.Amp.PersistVstRackAsync();
+        }
     }
 
     // ==================================================================== tuner

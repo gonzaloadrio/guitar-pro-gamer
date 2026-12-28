@@ -67,10 +67,16 @@ namespace GuitarProGamer
             set { _muted = value; _ampDsp.SetMuted(value); }
         }
         AudioStreamPlayer _mic;
+        AudioStreamPlayer _vstOut;
+        AudioStreamGeneratorPlayback _vstPlayback;
         AsioSession _asio;
         readonly AmpDsp _ampDsp = new();
+        public readonly VstRack Vst = new();
+        public bool BypassBaseAmp { get => Vst.BypassBaseAmp; set => Vst.BypassBaseAmp = value; }
         readonly Vector2[] _asioScratch = new Vector2[4096];
         readonly Vector2[] _outScratch = new Vector2[4096];
+        float[] _vstInL = new float[2048], _vstInR = new float[2048], _vstOutL = new float[2048], _vstOutR = new float[2048];
+        Vector2[] _vstFrames = new Vector2[2048];
         CancellationTokenSource _routeCancel;
         Task<(bool? verified, string message)> _route;
         public bool Connecting => _route != null;
@@ -286,7 +292,7 @@ namespace GuitarProGamer
                         _ampDsp.SetParams(P_, Muted);
                     },
                     (inBufs, inCount, outBufs, outCount, frames) =>
-                        _ampDsp.Process(inBufs[0], inCount >= 2 ? inBufs[1] : null, inCount, outBufs[0], outCount >= 2 ? outBufs[1] : null, frames));
+                        _ampDsp.Process(inBufs[0], inCount >= 2 ? inBufs[1] : null, inCount, outBufs[0], outCount >= 2 ? outBufs[1] : null, frames, Vst, Vst.BypassBaseAmp));
                 if (asioErr != "")
                 {
                     GD.Print($"[audio] ASIO start failed: {asioErr}");
@@ -294,6 +300,8 @@ namespace GuitarProGamer
                     _asio = null;
                     return I18n.T("Could not open the ASIO driver.");
                 }
+
+                Vst.ConfigureAudio(_asio.SampleRate, Math.Max(_asio.BufferSize, 4096));
 
                 SetMasterBridgeEnabled(_asio.HasOutputBuffers);
                 if (_rawIdx >= 0) AudioServer.SetBusMute(_rawIdx, true);
@@ -328,6 +336,10 @@ namespace GuitarProGamer
                 return I18n.T("Could not open the audio input.");
             }
             Running = true;
+            double mixRate = AudioServer.GetMixRate() > 0 ? AudioServer.GetMixRate() : 48000.0;
+            _ampDsp.Prepare(mixRate);
+            _ampDsp.SetParams(P_, Muted);
+            Vst.ConfigureAudio(mixRate, 4096);
             if (checkRoute)
             {
                 _routeCancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -350,13 +362,14 @@ namespace GuitarProGamer
             _route = null;
         }
 
-        public override void _ExitTree() => Stop();
+        public override void _ExitTree() { Stop(); Vst.Dispose(); }
 
         public void Stop()
         {
             CancelRoute();
             Running = WrongInput = false;
             if (_asio != null) { _asio.Dispose(); _asio = null; }
+            if (_vstOut != null) { _vstOut.Stop(); _vstOut.QueueFree(); _vstOut = null; _vstPlayback = null; }
             SetMasterBridgeEnabled(false);
             if (_rawIdx >= 0) { AudioServer.SetBusEffectEnabled(_rawIdx, 0, true); AudioServer.SetBusMute(_rawIdx, false); }
             Array.Clear(_ring["in"]);
@@ -438,7 +451,13 @@ namespace GuitarProGamer
         /// <summary>Returns a sample-rate-scaled mono window matching the duration of samplesAt48k at 48 kHz.</summary>
         public float[] SnapshotWindow(string which, int samplesAt48k) => Snapshot(which, WindowSize(samplesAt48k));
 
-        public double OutputLatency() => UsingAsio && _asio.HasOutputBuffers ? _asio.OutputLatencySeconds : AudioServer.GetOutputLatency();
+        public double OutputLatency()
+        {
+            double baseLat = UsingAsio && _asio.HasOutputBuffers ? _asio.OutputLatencySeconds : AudioServer.GetOutputLatency();
+            double sr = MixRate();
+            double vstLat = sr > 0 && Vst.HasActiveSlots ? Vst.TotalLatencySamples / sr : 0.0;
+            return baseLat + vstLat;
+        }
         public double MixRate() => UsingAsio ? _asio.SampleRate : AudioServer.GetMixRate();
 
         public override void _Process(double dt)
@@ -506,27 +525,69 @@ namespace GuitarProGamer
                 if (InPeak > 0.002) LastSignal = asioNow;
                 return;
             }
+            bool useSoftwareChain = Vst.HasActiveSlots || Vst.BypassBaseAmp;
             int rawN = _rawCap.GetFramesAvailable();
+            Vector2[] rawFrames = null;
             if (rawN > 0)
             {
-                var fr = _rawCap.GetBuffer(rawN);
-                Push("in", fr);
+                rawFrames = _rawCap.GetBuffer(rawN);
+                Push("in", rawFrames);
                 double pk = 0;
-                foreach (var f in fr) pk = Math.Max(pk, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
+                foreach (var f in rawFrames) pk = Math.Max(pk, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
                 AbsMaxIn = Math.Max(AbsMaxIn, pk);
                 InPeak = Math.Max(InPeak * 0.9, pk);
             }
             else InPeak *= 0.9;
-            int outM = _outCap.GetFramesAvailable();
-            if (outM > 0)
+            if (useSoftwareChain)
             {
-                var fo = _outCap.GetBuffer(outM);
-                Push("out", fo);
-                double po = 0;
-                foreach (var f in fo) po = Math.Max(po, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
-                OutPeak = Math.Max(OutPeak * 0.9, po);
+                AudioServer.SetBusMute(_ampIdx, true);
+                EnsureVstOutputPlayer();
+                if (rawFrames != null && _vstPlayback != null)
+                {
+                    int off = 0;
+                    double po = 0;
+                    while (off < rawFrames.Length)
+                    {
+                        int n = Math.Min(rawFrames.Length - off, _vstInL.Length);
+                        for (int i = 0; i < n; i++)
+                        {
+                            _vstInL[i] = rawFrames[off + i].X;
+                            _vstInR[i] = rawFrames[off + i].Y;
+                        }
+                        _ampDsp.Process(_vstInL, _vstInR, 2, _vstOutL, _vstOutR, n, Vst, Vst.BypassBaseAmp);
+                        for (int i = 0; i < n; i++)
+                        {
+                            float l = _vstOutL[i], r = _vstOutR[i];
+                            _vstFrames[i] = new Vector2(l, r);
+                            po = Math.Max(po, Math.Max(Math.Abs(l), Math.Abs(r)));
+                        }
+                        Push("out", _vstFrames, n);
+                        int avail = _vstPlayback.GetFramesAvailable();
+                        if (avail > 0)
+                        {
+                            int start = avail >= n ? 0 : n - avail;
+                            for (int i = start; i < n; i++) _vstPlayback.PushFrame(_vstFrames[i]);
+                        }
+                        off += n;
+                    }
+                    OutPeak = Math.Max(OutPeak * 0.9, po);
+                }
+                else OutPeak *= 0.9;
             }
-            else OutPeak *= 0.9;
+            else
+            {
+                if (_vstOut != null && _vstOut.Playing) _vstOut.Stop();
+                int outM = _outCap.GetFramesAvailable();
+                if (outM > 0)
+                {
+                    var fo = _outCap.GetBuffer(outM);
+                    Push("out", fo);
+                    double po = 0;
+                    foreach (var f in fo) po = Math.Max(po, Math.Max(Math.Abs(f.X), Math.Abs(f.Y)));
+                    OutPeak = Math.Max(OutPeak * 0.9, po);
+                }
+                else OutPeak *= 0.9;
+            }
             double now = Time.GetTicksMsec() / 1000.0;
             if (InPeak > 0.002) LastSignal = now;
             // noise gate: opens instantly, closes in 3 steps after a pause
@@ -536,13 +597,32 @@ namespace GuitarProGamer
             if (target > _gateDb) _gateDb = target;
             else if (target < _gateDb) _gateDb = Math.Max(_gateDb - 15.0, target);
             ApplyGateDb();
-            AudioServer.SetBusMute(_ampIdx, Muted);
+            if (!useSoftwareChain) AudioServer.SetBusMute(_ampIdx, Muted);
+        }
+
+        void EnsureVstOutputPlayer()
+        {
+            if (_vstOut == null)
+            {
+                var gen = new AudioStreamGenerator
+                {
+                    MixRate = (float)(AudioServer.GetMixRate() > 0 ? AudioServer.GetMixRate() : 48000.0),
+                    BufferLength = 0.05f,
+                };
+                _vstOut = new AudioStreamPlayer { Stream = gen, Bus = "Master" };
+                AddChild(_vstOut);
+            }
+            if (!_vstOut.Playing)
+            {
+                _vstOut.Play();
+                _vstPlayback = _vstOut.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+            }
         }
 
         /// <summary>Spectrum column (dB) with n logarithmic bands between fmin and fmax.</summary>
         public float[] SpectrumColumn(string which, int n, double fmin = 70.0, double fmax = 5000.0)
         {
-            if (UsingAsio)
+            if (UsingAsio || (which == "out" && (Vst.HasActiveSlots || Vst.BypassBaseAmp)))
             {
                 var (buf, len) = RentSnapshotWindow(which, 4096);
                 Spectrum sp;

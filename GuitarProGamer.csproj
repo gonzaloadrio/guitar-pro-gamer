@@ -9,4 +9,7 @@
     <AssemblyName>GuitarProGamer</AssemblyName>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="OwnAudioVst" Version="2.2.1" />
+  </ItemGroup>
 </Project>

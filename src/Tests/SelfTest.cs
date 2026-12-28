@@ -504,6 +504,56 @@ namespace GuitarProGamer
             Check(loop.VisualPos(0) == loop.Loop.b, "last note reaches its end before the loop wraps");
         }
 
+        void VstChecks()
+        {
+            GD.Print("== vst3");
+            Check(VstRack.DefaultPluginName(@"C:\Program Files\Common Files\VST3\Guitar Rig 7.vst3") == "Guitar Rig 7",
+                "vst3 default name strips directory and extension");
+            Check(VstRack.DefaultPluginName("AudioUnit:Apple:AUNewPitch") == "Apple:AUNewPitch",
+                "vst3 default name strips AudioUnit prefix");
+
+            var sampleCfgs = new System.Collections.Generic.List<VstSlotConfig>
+            {
+                new() { Path = @"C:\VST3\Guitar Rig 7.vst3", Name = "Guitar Rig 7", Enabled = true, StateB64 = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 }) },
+                new() { Path = @"C:\VST3\Delay.vst3", Name = "Delay", Enabled = false, StateB64 = "" },
+            };
+            var back = VstRack.FromJson(VstRack.ToJson(sampleCfgs));
+            Check(back.Count == 2 && back[0].Path == sampleCfgs[0].Path && back[0].Name == "Guitar Rig 7" && back[0].Enabled && back[0].StateB64 == sampleCfgs[0].StateB64 &&
+                back[1].Name == "Delay" && !back[1].Enabled && back[1].StateB64 == "",
+                "vst3 config json round trip");
+
+            using var rack = new VstRack();
+            var l = new float[256];
+            var r = new float[256];
+            for (int i = 0; i < l.Length; i++) l[i] = r[i] = 0.25f;
+            Check(!rack.HasActiveSlots && !rack.Process(l, r, l.Length) && l[0] == 0.25f,
+                "empty vst3 rack is zero-overhead no-op");
+
+            // AmpDsp with bypassBase=true passes clean DI while still honoring mute ramp & -1 dB limiter.
+            var dsp = new AmpDsp();
+            dsp.Prepare(48000.0);
+            var prm = new System.Collections.Generic.Dictionary<string, double>();
+            foreach (var p in AudioEngine.Params) prm[p.key] = p.def;
+            dsp.SetParams(prm, false);
+            var inL = new float[1024];
+            var outL = new float[1024];
+            var outR = new float[1024];
+            for (int i = 0; i < inL.Length; i++) inL[i] = 0.2f * MathF.Sin((float)(2.0 * Math.PI * 220.0 * i / 48000.0));
+            dsp.Process(inL, null, 1, outL, outR, inL.Length, rack, bypassBase: true);
+            bool diClean = true;
+            for (int i = 256; i < inL.Length; i++)
+                if (MathF.Abs(outL[i] - inL[i]) > 1e-4f || MathF.Abs(outR[i] - inL[i]) > 1e-4f) { diClean = false; break; }
+            Check(diClean, "amp dsp bypass passes clean DI through to VST chain");
+
+            for (int i = 0; i < inL.Length; i++) inL[i] = 4.0f;
+            dsp.Process(inL, null, 1, outL, outR, inL.Length, rack, bypassBase: true);
+            Check(outL.All(v => MathF.Abs(v) <= 0.9501f), "amp dsp bypass still enforces output limiter");
+
+            dsp.SetMuted(true);
+            dsp.Process(inL, null, 1, outL, outR, inL.Length, rack, bypassBase: true);
+            Check(MathF.Abs(outL[^1]) < 1e-4f, "amp dsp bypass still enforces mute ramp");
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -610,9 +660,63 @@ namespace GuitarProGamer
             Check(System.Math.Abs(GameJudge.CentsVs(a440, 440, 0, 25)) < 0.01 && System.Math.Abs(GameJudge.CentsVs(440, 440, 0, 25)) < 0.01, "detuned recording accepted");
         }
 
+        void RunVstSmoke(string explicitPath)
+        {
+            GD.Print("== vst3 smoke");
+            Check(VstRack.IsSupported, $"VstRack.IsSupported (lib={OwnVST3Host.OwnVst3Wrapper.GetNativeLibraryPath()})");
+            var found = VstRack.ScanPluginsAsync().GetAwaiter().GetResult();
+            GD.Print($"  scanned {found.Count} plugins: {string.Join(", ", found.Take(8).Select(p => $"{p.Name} [{p.Identifier}]"))}");
+            string target = !string.IsNullOrWhiteSpace(explicitPath)
+                ? explicitPath
+                : found.FirstOrDefault(p => !p.IsInstrument)?.Identifier ?? found.FirstOrDefault()?.Identifier ?? "";
+            Check(target != "", $"found plugin to test: {target}");
+            if (target == "") return;
+
+            using var rack = new VstRack();
+            rack.ConfigureAudio(44100.0, 4096);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var info = rack.AddPluginAsync(target).GetAwaiter().GetResult();
+            Check(info != null && info.Ready && info.Error == "", $"loaded '{info?.Name}' by '{info?.Vendor}' in {sw.ElapsedMilliseconds} ms (lat={info?.LatencySamples} smp, err='{info?.Error}')");
+            if (info == null || !info.Ready) return;
+
+            var dsp = new AmpDsp();
+            dsp.Prepare(44100.0);
+            var inL = new float[64];
+            var outL = new float[64];
+            var outR = new float[64];
+            float peak = 0f;
+            bool finite = true;
+            for (int blk = 0; blk < 120; blk++)
+            {
+                for (int i = 0; i < inL.Length; i++)
+                    inL[i] = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 110.0 * (blk * 64 + i) / 44100.0));
+                dsp.Process(inL, null, 1, outL, outR, 64, rack, bypassBase: true);
+                for (int i = 0; i < 64; i++)
+                {
+                    if (!float.IsFinite(outL[i]) || !float.IsFinite(outR[i])) finite = false;
+                    peak = MathF.Max(peak, MathF.Max(MathF.Abs(outL[i]), MathF.Abs(outR[i])));
+                }
+            }
+            Check(finite && peak > 1e-4f && peak <= 0.9501f, $"processed 120x64 blocks cleanly (finite={finite}, peak={peak:F4})");
+
+            var cfgs = rack.CaptureConfigsAsync().GetAwaiter().GetResult();
+            Check(cfgs.Count == 1 && !string.IsNullOrEmpty(cfgs[0].StateB64), $"captured plugin state ({cfgs[0].StateB64.Length} base64 chars)");
+            rack.LoadConfigsAsync(cfgs).GetAwaiter().GetResult();
+            var after = rack.SnapshotInfo();
+            Check(after.Count == 1 && after[0].Ready, "reloaded plugin from saved state");
+            rack.ClearAsync().GetAwaiter().GetResult();
+            Check(rack.SlotCount == 0 && !rack.HasActiveSlots, "cleared rack cleanly");
+        }
+
         public override void _Ready()
         {
             foreach (var a in OS.GetCmdlineUserArgs())
+            {
+                if (a.StartsWith("--vst-smoke"))
+                {
+                    RunVstSmoke(a.Contains('=') ? a[(a.IndexOf('=') + 1)..] : "");
+                    GetTree().Quit(fails); return;
+                }
                 if (a.StartsWith("--convert="))
                 {
                     var conv = new RsConverter { OutDir = ProjectSettings.GlobalizePath("user://conv_test"), ConvertAudio = a.Contains("--audio") };
@@ -628,6 +732,7 @@ namespace GuitarProGamer
                     }
                     GetTree().Quit(); return;
                 }
+            }
             if (OS.GetEnvironment("GPG_TEST") == "1" && OS.GetCmdlineUserArgs().Contains("--trash-test"))
             {
                 string dir = System.IO.Directory.CreateTempSubdirectory("gpg-trash-test-").FullName;
@@ -656,6 +761,7 @@ namespace GuitarProGamer
             TuningChecks();
             NavChecks();
             AsioChecks();
+            VstChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();

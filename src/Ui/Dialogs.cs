@@ -114,7 +114,7 @@ namespace GuitarProGamer
     public class Dialogs
     {
         readonly Main app;
-        public PauseDialog Pause; public OptionsDialog Options; public SettingsDialog Settings; public AmpDialog Amp;
+        public PauseDialog Pause; public OptionsDialog Options; public SettingsDialog Settings; public AmpDialog Amp; public VstPickerDialog VstPicker;
         public LibraryManager Manager; public TunerDialog Tuner; public TrainerDialog Trainer; public ConverterDialog Conv; public SearchDialog Search; public AudioSyncDialog AudioSync;
         public FileDialog OpenDlg;
         public List<ModalWindow> All = new();
@@ -123,7 +123,7 @@ namespace GuitarProGamer
 
         public void Build(Control parent)
         {
-            Pause = new PauseDialog(app); Options = new OptionsDialog(app); Settings = new SettingsDialog(app); Amp = new AmpDialog(app);
+            Pause = new PauseDialog(app); Options = new OptionsDialog(app); Settings = new SettingsDialog(app); Amp = new AmpDialog(app); VstPicker = new VstPickerDialog(app);
             Tuner = new TunerDialog(app); Trainer = new TrainerDialog(app); Conv = new ConverterDialog(app); Search = new SearchDialog(app); Manager = new LibraryManager(app);
             Manager.Closed += () =>
             {
@@ -132,7 +132,7 @@ namespace GuitarProGamer
                 if (Search.Visible) Search.Lib.Refresh();
             };
             AudioSync = new AudioSyncDialog(app);
-            All.AddRange(new ModalWindow[] { Manager, Pause, Options, Settings, Amp, Tuner, Trainer, Conv, Search, AudioSync });
+            All.AddRange(new ModalWindow[] { Manager, Pause, Options, Settings, Amp, VstPicker, Tuner, Trainer, Conv, Search, AudioSync });
             foreach (var m in All) parent.AddChild(m);
             OpenDlg = new FileDialog
             {
