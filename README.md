@@ -21,6 +21,30 @@ Windows builds are unsigned. The macOS app has an ad hoc signature and has not b
 
 **English is the default language.** Choose **Settings → Language → Español** to switch to Spanish. The app remembers your choice. The `--lang=en` and `--lang=es` launch arguments override it for one session.
 
+## Import songs
+
+If your songs are in a ZIP archive, extract it first. To try a single song, drag a Guitar Pro file onto the app window. The app copies it into your library and opens it.
+
+### Guitar Pro and converted songs
+
+1. Open **Library → + Add songs**.
+2. Choose **Add files…** for one or more `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` or `.rsong` files. For an entire collection, choose **Add folder** and select the extracted folder. The app searches its subfolders too.
+3. Search for the song by title or artist. Select a track or leave **Auto** selected, then choose **Listen**, **Learn** or **Play**.
+
+Keep each converted song in its own folder with its audio, cover and metadata. Select `song.rsong` to copy the whole package. Older packages still work.
+
+### Rocksmith packages (.psarc)
+
+1. Choose **Library → + Add songs → Import .psarc songs** and click **+ Add files**. For a whole folder, choose **Library → Manage → Convert a folder…** or drag the folder onto the window. Dropping a folder always opens the Rocksmith converter.
+2. Select **Convert the audio too** to include the backing track. The converter looks for `vgmstream-cli` using `sh`. On Windows, both must be on your `PATH` for audio extraction. With `ffmpeg` the app compresses the audio to Ogg. Otherwise it keeps a larger WAV file. You can convert the notes alone without either tool.
+3. Click **▶ Convert**, wait for the queue to finish, then return to **Library → Filters → Playable** to find the song.
+
+The converter supports single-song packages with guitar or bass arrangements in XML or SNG. Multi-song archives such as `songs.psarc` are unsupported. **Filters → Not converted** shows packages in your songs folder and, on Linux, in the Steam DLC folder.
+
+### Find a missing song
+
+Clear the search and filters, then choose **Library → Manage → Rescan** and close the dialog. Use **Restore hidden songs** if you previously hid a song. Click **Open folder** to see where the app stores its copies. The default is `GuitarProGamer/songs` inside your music folder. **Change folder…** sets a new library location. Importing leaves your original files in place.
+
 ## Practice modes
 
 - **Listen** plays the selected track without scoring. The colored tail behind a fret number shows how long to hold the note. Pick repeated notes again unless they are tied, shown in parentheses.
@@ -29,15 +53,9 @@ Windows builds are unsigned. The macOS app has an ad hoc signature and has not b
 
 Select a bar in the results chart and choose **Practice** to repeat it in Learn with a bar of context on each side when available.
 
-## Songs and files
+## Bundled lessons
 
 The four lessons in [`songs/`](songs/) are **Open Strings**, **Ode to Joy (Easy, Two Strings)**, **Basic Chords (Em, Am, D, G)** and **Easy Road (Basic Chords)**. The last lesson includes separate strumming and melody tracks.
-
-The app copies these lessons into `GuitarProGamer/songs` in your music folder. Change the location in **Library → Manage**. Import by dragging in a file or adding a folder. The app copies songs and leaves the originals in place. Hiding a song keeps the file. Moving a song to the trash affects only the selected `.rsong` file.
-
-The library reads `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` and `.rsong`. New conversions use `song.rsong`, `song.meta.json` and optional cover and audio files. Existing packages retain their paths and progress. Search ignores accents and accepts names such as `acdc` for AC/DC.
-
-The library also lists Rocksmith `.psarc` files in your songs folder and in the Steam DLC folder on Linux. Use **Filters → Playable** or **Not converted**. The converter reads guitar and bass arrangements from XML or compiled SNG data. Multi-song packages such as `songs.psarc` are unsupported.
 
 ## Build from source
 

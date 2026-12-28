@@ -7,10 +7,33 @@ La aplicación se inicia en inglés. Selecciona **Settings → Language → Espa
 Ampli de guitarra + visor + juego para aprender canciones de Guitar Pro con tu guitarra de verdad (enchufada a la interfaz de audio):
 las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, la app escucha tu guitarra (detección de nota / acorde) y te puntúa.
 
-* Formatos: `.gp3 .gp4 .gp5 .gpx .gp` (también arrastrando el archivo) y canciones convertidas (`.rsong`). Todas tus canciones están en una sola carpeta, `GuitarProGamer/songs` dentro de tu carpeta de música (se cambia en **Gestionar**): ahí se copian los ejemplos que trae la aplicación, las conversiones y cualquier archivo o carpeta que añadas o arrastres. La biblioteca también muestra los paquetes de Rocksmith (`.psarc`) que haya ahí y en la carpeta `dlc` de Steam en Linux. En **Filtros** puedes elegir **Jugables** o **Sin convertir**. El conversor lee los arreglos de guitarra o bajo en XML o, si no los hay, en el formato compilado SNG de los paquetes oficiales. No admite paquetes que agrupan varias canciones (como `songs.psarc`).
 * Modos: *Escuchar y mirar*, *Aprender* (espera a que toques) y *Reto* (puntúa tiempo y afinación, estrellas, XP y niveles).
 * Ampli con presets, afinador guiado, entrenador de cambios de acordes, espectrograma, repetición de compases, velocidad y audio de fondo en canciones convertidas.
 * Idiomas: inglés y español (en Ajustes).
+
+## Cómo importar canciones
+
+Si tienes un ZIP, descomprímelo primero. Para probar una canción, arrastra un archivo de Guitar Pro a la ventana. La aplicación lo copia en la biblioteca y lo abre.
+
+### Guitar Pro y canciones convertidas
+
+1. Abre **Biblioteca → + Añadir canciones**.
+2. Elige **Añadir archivos…** para seleccionar uno o varios archivos `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` o `.rsong`. Para importar toda la colección, elige **Añadir carpeta** y selecciona la carpeta que descomprimiste. La aplicación también busca en las subcarpetas.
+3. Busca la canción por título o artista. Elige una pista o deja **Auto** y pulsa **Escuchar**, **Aprender** o **Tocar**.
+
+Conserva cada canción convertida en su propia carpeta junto con el audio, la portada y los metadatos. Selecciona `song.rsong` para copiar el paquete completo. Los paquetes antiguos siguen funcionando.
+
+### Paquetes de Rocksmith (.psarc)
+
+1. Abre **Biblioteca → + Añadir canciones → Importar canciones .psarc** y pulsa **+ Añadir archivos**. Para una carpeta completa, usa **Biblioteca → Gestionar → Convertir una carpeta…** o arrástrala a la ventana. Arrastrar una carpeta siempre abre el conversor de Rocksmith.
+2. Marca **Convertir también el audio** para incluir el acompañamiento. El conversor busca `vgmstream-cli` mediante `sh`. En Windows, ambos deben estar en el `PATH` para extraer el audio. Con `ffmpeg`, la aplicación lo comprime en Ogg. Sin él, conserva un WAV más grande. Puedes convertir solo las notas sin instalar estas herramientas.
+3. Pulsa **▶ Convertir**, espera a que termine la cola y vuelve a **Biblioteca → Filtros → Jugables** para encontrar la canción.
+
+El conversor admite paquetes de una canción con arreglos de guitarra o bajo en XML o SNG. No admite archivos con varias canciones como `songs.psarc`. **Filtros → Sin convertir** muestra los paquetes de la carpeta de canciones y, en Linux, los de la carpeta de DLC de Steam.
+
+### Si la canción no aparece
+
+Borra la búsqueda y los filtros, pulsa **Biblioteca → Gestionar → Volver a buscar** y cierra el diálogo. Si ocultaste la canción, pulsa **Mostrar canciones ocultas**. **Abrir carpeta** muestra dónde se guardan las copias. Por defecto es `GuitarProGamer/songs` dentro de tu carpeta de música. Puedes elegir otra ubicación con **Cambiar carpeta…**. La importación conserva los archivos originales.
 
 ## Arranque
 
