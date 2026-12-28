@@ -80,7 +80,6 @@ namespace GuitarProGamer
         {
             if (app.Shown == null || idx < 0 || idx >= app.Shown.Events.Count) return;
             Sess.Add(idx, grade, dt, cents, extras);
-            if (grade is "perfect" or "good" or "ok") app.Game?.Flash();
         }
 
         List<(int s, int midi)> UnplayedFor(List<SNote> notes)
@@ -219,7 +218,6 @@ namespace GuitarProGamer
             Sess.Fx.Add(new FxEvent { Restart = true, T = t });
             Sess.Fx.Add(new FxEvent { Idx = idx, Grade = "perfect", T = t, Free = true });
             app.Game.CelebrateChord(idx);
-            app.Game.Flash();
             var pl = ev.Playable();
             string shownName = ev.Chord != "" && pl.Count > 1 ? ev.Chord : (pl.Count == 1 ? Chords.NoteName(pl[0].Target) : "");
             string banner = I18n.T("Correct!");
@@ -322,7 +320,8 @@ namespace GuitarProGamer
             else if (!job.Soft)
             {
                 waitRejected = job.Onset;
-                Sess.Retried.Add(job.Idx);
+                // Give immediate feedback without scoring a miss while Learn waits for a retry.
+                Sess.Retry(job.Idx, now);
                 double heard = job.Listen.Hz;
                 Sess.BannerText = !job.Single ? I18n.T("Check the open strings") :
                     heard > 0 ? I18n.F("Heard %s · try %s", Chords.MidiName((int)Math.Round(69 + 12 * Math.Log2(heard / 440))), Chords.MidiName(notes[0].Target)) :

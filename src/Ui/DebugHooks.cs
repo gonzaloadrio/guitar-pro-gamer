@@ -585,6 +585,12 @@ namespace GuitarProGamer
             }
             if (frame == 8 && _auto && app.Player.Track != null) { app.Player.Play(false); }
             // simulated student: grades the notes as they arrive (to see the effects without a guitar)
+            if (_sim && frame == 8 && app.Player.Track != null)
+            {
+                app.Player.Play(false);
+                // Seeking into the demo should also show the streak leading up to that note.
+                _simIdx = 0;
+            }
             if (_sim && app.Player.Playing && app.Player.Track != null)
             {
                 var tr = app.Player.Track; var evs = tr.Events;
@@ -592,14 +598,16 @@ namespace GuitarProGamer
                 {
                     if (evs[_simIdx].Playable().Count > 0)
                     {
-                        string g = _simIdx % 9 == 4 ? "miss" : _simIdx % 5 == 2 ? "good" : _simIdx % 7 == 3 ? "wrong" : "perfect";
+                        string g = (_simIdx % 40) switch
+                        {
+                            32 => "wrong", 38 => "miss", _ => _simIdx % 5 == 2 ? "good" : "perfect"
+                        };
                         app.Sess.Add(_simIdx, g, 8.0);
-                        app.Game.Flash();
                     }
                     _simIdx++;
                 }
+                if (frame == 8) app.Sess.Fx.Clear();
             }
-            if (_sim && frame == 8 && app.Player.Track != null) { _simIdx = app.Player.BisectEvents(app.Player.Pos); app.Player.Play(false); }
             if (_simAudio) SimAudio(frame);
             if (_shot != "" && frame == _frames)
             {

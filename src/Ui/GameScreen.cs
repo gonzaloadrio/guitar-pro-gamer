@@ -341,7 +341,6 @@ namespace GuitarProGamer
 			TitleLbl.TooltipText = TitleLbl.Text;
 		}
 
-		public void Flash() { if (app.Highway != null) app.Highway.FlashUntil = Time.GetTicksMsec() / 1000.0 + 0.35; }
 		public void CelebrateChord(int idx) => ChordPanelView?.Celebrate(idx);
 		public void RefreshTimeline() => Timeline?.QueueRedraw();
 

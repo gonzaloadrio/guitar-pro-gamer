@@ -414,6 +414,28 @@ namespace GuitarProGamer
             Check(s.Completed == 2 && s.FirstTry == 1, "distinguish completed, retried and skipped");
             s.NewPass();
             Check(s.Completed == 0 && s.FirstTry == 0 && s.Retried.Count == 0, "loop clears previous attempts");
+            for (int i = 0; i < 30; i++) s.Add(i, "perfect");
+            Check(s.Score == 6000 && s.LastPopup.Points == 300 && s.Milestone?.Combo == 30 &&
+                GameSession.Multiplier(s.Combo) == 4, "combo unlocks the next multiplier after scoring the hit");
+            s.Add(30, "perfect", extras: new() { 2 });
+            Check(s.LastPopup.Points == 280 && s.Milestone?.Combo == 30, "feedback uses awarded points and keeps the milestone");
+            s.Add(30, "miss");
+            Check(s.Combo == 31 && s.LastPopup.Points == 280, "duplicate grade does not replace feedback");
+            s.Add(31, "wrong");
+            Check(s.Combo == 0 && s.LostCombo.Count == 31 && s.Milestone == null && s.MaxCombo == 31,
+                "wrong note ends the celebration and reports the lost streak");
+            s.Add(32, "ok");
+            Check(s.LostCombo.Count == 31, "a fast recovery leaves the streak notice readable");
+            s.Add(33, "miss");
+            Check(s.LostCombo.Count == 1 && s.Combo == 0, "miss breaks the new streak");
+            s.NewPass();
+            Check(s.LastPopup == null && s.Milestone == null && s.Fx.Count == 1 && s.Fx[0].Restart,
+                "loop clears feedback and pending effects");
+            for (int i = 0; i < 5; i++) s.Add(i, "perfect");
+            Check(s.Milestone?.Combo == 5, "short streak gets a first celebration");
+            s.Retry(5, SongPlayer.NowS());
+            Check(s.Combo == 5 && s.Score == 500 && !s.Results.ContainsKey(5) && s.Milestone == null &&
+                s.Fx[^1].Grade == "wrong", "learn retries give feedback without scoring a miss");
             Check(GameSession.Ranked(2, false, false, 0, 1) &&
                 !GameSession.Ranked(1, false, false, 0, 1) && !GameSession.Ranked(2, true, false, 0, 1) &&
                 !GameSession.Ranked(2, false, true, 0, 1) && !GameSession.Ranked(2, false, false, 1, 1) &&

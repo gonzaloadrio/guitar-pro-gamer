@@ -13,7 +13,13 @@ namespace GuitarProGamer
         public bool Arrows = true, Strum = true, ShowChords = true, Fingers = true, ThickTop = true;
         public string Colors = "a";
         public double Zoom = 1.0;
-        public double FlashUntil;
+        double _impactTime = -10;
+        bool _failed;
+
+        internal static Color ComboColor(int combo) => GameSession.Multiplier(combo) switch
+        {
+            1 => UiSkin.Accent, 2 => new Color("#be8bff"), 3 => new Color("#ff60a4"), _ => UiSkin.Gold
+        };
 
         // --- geometry (world units)
         const double FW = 1.15;                 // width of a fret
@@ -44,8 +50,6 @@ namespace GuitarProGamer
         readonly List<CpuParticles3D> _bursts = new(); int _burstNext;
         CpuParticles3D _ambient;
         Font _numFont, _textFont;
-        int _fxSeen;
-        (int combo, double t) _mile = (0, -10);
         public int StringCount = 6; bool _camReady;
         double _lastNow;
 
@@ -240,11 +244,17 @@ namespace GuitarProGamer
             UpdateCamera(tr, pos, dt);
             double halfW = HalfW();
             double cx = FretX(CamCenter);
-            double streak = Sess != null ? Math.Clamp(Sess.Combo / 40.0, 0.0, 1.0) : 0.0;
-            double fl = Math.Clamp((FlashUntil - now) / 0.35, 0.0, 1.0);
+            if (tr != null) RunFx(tr, pos, n, now, cx, zk);
+            int combo = Sess?.Combo ?? 0;
+            double streak = Math.Clamp(combo / 30.0, 0.0, 1.0);
+            float impact = (float)Math.Clamp(1 - (now - _impactTime) / .42, 0, 1);
+            float surge = Sess?.Milestone is FxEvent milestone ? (float)Math.Clamp(1 - (now - milestone.T) / 1.2, 0, 1) : 0;
             // backdrop energy
             _backMat.SetShaderParameter("energy", (float)(0.25 + 0.75 * streak));
-            _backMat.SetShaderParameter("pulse", (float)fl);
+            _backMat.SetShaderParameter("pulse", _failed ? 0f : impact);
+            _backMat.SetShaderParameter("miss", _failed ? impact : 0f);
+            _backMat.SetShaderParameter("surge", _failed ? 0f : surge);
+            _backMat.SetShaderParameter("accent", ComboColor(combo));
             _backdrop.Position = new Vector3((float)cx, 20, -80);
             const double nw = MaxFret * FW + .3, ncx = nw / 2;
             if (_style != (Colors, ThickTop, n))
@@ -309,7 +319,7 @@ namespace GuitarProGamer
                         gl.Position = new Vector3((float)ncx, (float)y, 0.03f);
                         gl.Scale = new Vector3((float)nw, (float)(0.14 + 0.3 * (1.0 - ga)), 1);
                         _glowMats[s - 1].SetShaderParameter("color", new Color(g.c, (float)ga));
-                        _glowMats[s - 1].SetShaderParameter("intensity", 2.2f);
+                        _glowMats[s - 1].SetShaderParameter("intensity", 1.45f);
                         _glowMats[s - 1].SetShaderParameter("edge_soft", 0.5f);
                         _glowMats[s - 1].SetShaderParameter("fade_near", 100f); _glowMats[s - 1].SetShaderParameter("fade_far", 200f);
                     }
@@ -517,9 +527,6 @@ namespace GuitarProGamer
                 }
             }
             HideFrom(gi, ei, bi, 0);
-            // ------------------------------------------------ effects
-            RunFx(tr, pos, n, now, cx, zk);
-            // combo milestone is rendered by the HUD
         }
 
         void HideFrom(int gi, int ei, int bi, int _)
@@ -577,20 +584,26 @@ namespace GuitarProGamer
         void RunFx(STrack tr, double pos, int n, double now, double cx, double zk)
         {
             if (Sess == null) return;
-            if (Sess.Fx.Count < _fxSeen) _fxSeen = 0;
-            while (_fxSeen < Sess.Fx.Count)
+            foreach (var f in Sess.Fx)
             {
-                var f = Sess.Fx[_fxSeen++];
-                if (now - f.T > 0.6) continue;
-                if (f.Restart) { foreach (var r in _rings) r.T0 = -10; _glow.Clear(); }
-                else if (f.Milestone > 0) { _mile = (f.Milestone, now); SpawnRing(new Vector3((float)cx, 1.0f, 0.1f), UiSkin.Gold, 5.5f, 0.8); }
-                else if (f.Idx < tr.Events.Count)
+                if (f.Restart)
                 {
-                    var ev = tr.Events[f.Idx];
-                    double evz = f.Free ? -(ev.Tick - pos) * zk : 0.0;
-                    SpawnHit(ev, f.Grade, now, n, evz);
+                    foreach (var r in _rings) r.T0 = -10;
+                    foreach (var b in _bursts) b.Visible = false;
+                    _glow.Clear();
+                    _impactTime = -10;
+                    continue;
                 }
+                if (now - f.T > .6 || f.Idx < 0 || f.Idx >= tr.Events.Count) continue;
+                _impactTime = f.T;
+                _failed = f.Grade is "miss" or "wrong";
+                if (f == Sess.Milestone)
+                    SpawnRing(new Vector3((float)cx, 1.0f, .1f), new Color(ComboColor(f.Combo), .7f), 5.5f, .8);
+                var ev = tr.Events[f.Idx];
+                double evz = f.Free ? -(ev.Tick - pos) * zk : 0.0;
+                SpawnHit(ev, f, now, n, evz);
             }
+            Sess.Fx.Clear();
             foreach (var r in _rings)
             {
                 double ag = (now - r.T0) / r.Dur;
@@ -607,14 +620,12 @@ namespace GuitarProGamer
             return p;
         }
 
-        public double MilestoneAge(double now) => now - _mile.t;
-        public int MilestoneCombo => _mile.combo;
-
-        void SpawnRing(Vector3 p, Color c, float size, double dur)
+        void SpawnRing(Vector3 p, Color c, float size, double dur, bool broken = false)
         {
             var r = _rings[_ringNext]; _ringNext = (_ringNext + 1) % _rings.Count;
             r.M.Position = p; r.M.Scale = new Vector3(size / 2.2f, size / 2.2f, 1);
             r.Mat.SetShaderParameter("color", c); r.Mat.SetShaderParameter("progress", 0f);
+            r.Mat.SetShaderParameter("broken", broken);
             r.T0 = Time.GetTicksMsec() / 1000.0; r.Dur = dur; r.M.Visible = true;
         }
 
@@ -626,27 +637,35 @@ namespace GuitarProGamer
             return "↑" + (quarters >= 4 ? (quarters / 4).ToString() : "") + part;
         }
 
-        void SpawnHit(SEvent ev, string grade, double now, int n, double z)
+        void SpawnHit(SEvent ev, FxEvent fx, double now, int n, double z)
         {
-            var gcol = GameSession.Grades[grade].Color;
+            string grade = fx.Grade;
             bool good = grade is "perfect" or "good" or "ok";
+            int level = GameSession.Multiplier(fx.Combo) - 1;
+            var gcol = good ? GameSession.Grades[grade].Color : UiSkin.Red;
+            var accent = ComboColor(fx.Combo);
             double cx = FretX(CamCenter);
             double openX = OpenX(cx, HalfW(), ev.Notes.Count(note => note.Kind == NoteKind.Normal) == 1);
-            foreach (var nt in ev.Playable())
+            var notes = ev.Playable();
+            // Adjacent strings overlap in projection. Keep the sum of additive flares in check.
+            float opacity = good ? 1f / MathF.Sqrt(Math.Max(1, notes.Count)) : 1f;
+            foreach (var nt in notes)
             {
                 double y = RowY(nt.String, n);
                 double x = nt.Fret == 0 ? openX : FretX(nt.Fret);
                 var sc = StrCol(nt.String);
-                _glow[nt.String] = (now, good ? gcol : UiSkin.Red);
+                _glow[nt.String] = (now, gcol);
                 var p = new Vector3((float)x, (float)y, (float)z + 0.1f);
-                float size = grade switch { "perfect" => 2.0f, "good" => 1.7f, "ok" => 1.3f, "wrong" => 1.2f, _ => 0f };
-                if (size > 0) SpawnRing(p, gcol, size, 0.5);
-                if (grade == "perfect") SpawnRing(p, Colors_White(1), size * 0.6f, 0.32);
-                if (grade == "miss") continue;
+                float size = grade switch { "perfect" => 2.2f, "good" => 1.8f, "ok" => 1.4f, "wrong" => 1.9f, _ => 1.5f };
+                SpawnRing(p, new Color(gcol, opacity), size + level * .22f, .5, !good);
+                if (grade == "perfect") SpawnRing(p, new Color(accent.Lightened(.5f), opacity * .75f), size * .65f, .32);
                 var b = _bursts[_burstNext]; _burstNext = (_burstNext + 1) % _bursts.Count;
-                b.Position = p;
-                b.Amount = grade switch { "perfect" => 16, "good" => 10, "ok" => 6, _ => 7 };
-                b.Color = good ? (GD.Randf() < 0.5f ? gcol : sc) : new Color("#ff4d5e");
+                b.Visible = true; b.Position = p;
+                b.Amount = level * 4 + (grade switch { "perfect" => 18, "good" => 11, "ok" => 6, "wrong" => 10, _ => 5 });
+                b.Color = good ? sc.Lerp(accent, .25f + level * .2f).Lightened(.25f) : UiSkin.Red;
+                b.Direction = good ? new Vector3(0, 1, .2f) : new Vector3(0, -.7f, 1);
+                b.Spread = good ? 62 : 45;
+                b.InitialVelocityMax = good ? 5.5f + level : 4;
                 b.Restart(); b.Emitting = true;
             }
         }

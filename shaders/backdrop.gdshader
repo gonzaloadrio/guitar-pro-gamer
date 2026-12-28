@@ -3,6 +3,9 @@ render_mode unshaded, depth_draw_never, cull_disabled, fog_disabled;
 
 uniform float energy = 0.3;
 uniform float pulse = 0.0;
+uniform float miss = 0.0;
+uniform float surge = 0.0;
+uniform vec4 accent : source_color = vec4(0.2,0.8,1.0,1.0);
 
 // A distant stage in screen space, independent of fretboard camera motion.
 void vertex() {
@@ -35,5 +38,17 @@ void fragment() {
         vec3 rock = vec3(0.018,0.035,0.066) + hue * (0.23-layer*0.095) * exp(-d);
         col = mix(col,rock,smoothstep(y,y+0.002,p.y));
     }
-    ALBEDO = mix(col,vec3(0.016,0.028,0.055),smoothstep(0.12,0.48,p.y));
+    col = mix(col,vec3(0.016,0.028,0.055),smoothstep(0.12,0.48,p.y));
+    // Stage lighting stays on the wings, leaving the central sight line dark.
+    float wings = smoothstep(0.12,0.44,abs(p.x));
+    float heat = max(energy - 0.25, 0.0);
+    float power = heat * 0.22 + pulse * 0.12 + surge * 0.48;
+    float angle = (abs(p.x)-0.07) / (0.72-UV.y*0.55) + sin(TIME*1.3)*0.042;
+    float rays = pow(max(0.0,cos(angle*28.0)),10.0);
+    float sky = smoothstep(0.24,0.46,UV.y) * (1.0-smoothstep(0.62,0.91,UV.y));
+    float edge = pow(abs(p.x)*2.0,6.0);
+    col += accent.rgb * wings * power * sky * (0.22 + 0.8*rays);
+    col += accent.rgb * edge * (0.22 + 0.78*sky) * (heat*0.18 + pulse*0.25 + surge*0.4);
+    col = mix(col,vec3(0.98,0.025,0.095),miss*(0.6*edge+0.12*wings)*(0.5+0.5*sky));
+    ALBEDO = col;
 }
