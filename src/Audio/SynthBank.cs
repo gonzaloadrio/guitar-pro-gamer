@@ -142,7 +142,7 @@ namespace GuitarProGamer
 
         public void PlayEvent(SEvent ev)
         {
-            foreach (var n in ev.Playable()) Note(n.Midi, bend: n.Bend);
+            foreach (var n in ev.Playable()) Note(n.Target, bend: n.Bend);
         }
 
         public override void _ExitTree() { _thread?.Join(200); }

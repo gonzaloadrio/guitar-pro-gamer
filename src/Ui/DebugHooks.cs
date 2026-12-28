@@ -397,6 +397,16 @@ namespace GuitarProGamer
 
         async void TestPreview(Action<bool, string> require)
         {
+            async System.Threading.Tasks.Task WaitForSelection(Tree list)
+            {
+                for (int i = 0; i < 300; i++)
+                {
+                    if (list.GetSelected() != null) return;
+                    await app.ToSignal(app.GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+                throw new TimeoutException("Library did not select a song after loading");
+            }
+
             async System.Threading.Tasks.Task WaitForSound(SongPreview preview, string bus)
             {
                 for (int i = 0; i < 300; i++)
@@ -417,6 +427,7 @@ namespace GuitarProGamer
             {
                 var before = (app.Song, app.Player.Track, app.Player.Pos, app.ProgressKey, app.Sess.Score);
                 var list = app.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First();
+                await WaitForSelection(list);
                 var first = list.GetSelected();
                 require(first != null && GodotObject.IsInstanceValid(first), "rapid tab changes keep a live selection");
                 app.Lib.TogglePreview();
@@ -476,6 +487,7 @@ namespace GuitarProGamer
                 require(!audio.Playing, "stop silences recording");
                 recorded.QueueFree();
                 app.Dialogs.OpenSearch();
+                await WaitForSelection(app.Dialogs.Search.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First());
                 app.Dialogs.Search.Lib.TogglePreview();
                 var searchPreview = app.Dialogs.Search.Lib.Preview;
                 await WaitForSound(searchPreview, "Click");

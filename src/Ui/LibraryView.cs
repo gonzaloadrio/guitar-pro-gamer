@@ -29,18 +29,17 @@ namespace GuitarProGamer
         HashSet<string> _favorites = new();
         readonly List<Texture2D> _art = new();
         static readonly string[] Levels = { "Any difficulty", "Very easy", "Easy", "Medium", "Hard", "Very hard" };
-        static readonly string[] Sources = { "All", "Examples", "My Guitar Pro files", "Converted", "Playable", "Not converted" };
+        static readonly string[] Sources = { "All", "Guitar Pro", "Converted", "Playable", "Not converted" };
 
         readonly RocksmithCatalog _rocksmith = new();
         Task<List<CatalogEntry>> _scan, _catalog;
-        bool _refreshAgain;
+        bool _refreshAgain, _importing;
         bool _rescan;
         int _playableCount;
         Control _playCard, _packageCard;
         Label _packageTitle, _packageArtist, _packageInfo, _packageFile, _packageStatus;
         Button _convertPackage;
 
-        public Func<IEnumerable<string>> ExtraPaths;
         public bool InDialog;
         readonly Main _app;
         Button _previewBtn;
@@ -53,8 +52,9 @@ namespace GuitarProGamer
         readonly Dictionary<int, int> _chosen = new(), _automatic = new();
         int _skill;
         MenuButton _actions;
-        Button _favBtn, _playBtn; ConfirmationDialog _confirm; FileDialog _dirDlg;
-        List<CatalogEntry> _entries = new(); readonly List<int> _shown = new();
+        Button _favBtn, _playBtn; ConfirmationDialog _confirm; FileDialog _dirDlg, _filesDlg;
+        List<CatalogEntry> _entries = new();
+        readonly List<(TreeItem item, int index, CatalogEntry entry)> _shown = new();
         int _sel = -1; double _debounce; bool _fillingTracks;
         readonly Dictionary<string, Texture2D> _tex = new();
         readonly Queue<string> _coverOrder = new();
@@ -80,12 +80,19 @@ namespace GuitarProGamer
                 var title = Stage.Heading(I18n.T("Library"), 42);
                 var add = new MenuButton { Text = "+ " + I18n.T("Add songs"), Flat = false, FocusMode = FocusModeEnum.All };
                 var popup = add.GetPopup();
+                popup.AddIconItem(UiSkin.Icon("folder"), I18n.T("Add files…"), 3);
                 popup.AddIconItem(UiSkin.Icon("folder"), I18n.T("Add folder"), 0);
                 popup.AddIconItem(UiSkin.Icon("convert"), I18n.T("Import .psarc songs"), 1);
                 popup.AddIconItem(UiSkin.Icon("save"), I18n.T("+ New song"), 2);
+                popup.AboutToPopup += () =>
+                {
+                    popup.SetItemDisabled(popup.GetItemIndex(0), _importing);
+                    popup.SetItemDisabled(popup.GetItemIndex(3), _importing);
+                };
                 popup.IdPressed += id =>
                 {
                     if (id == 0) { StopPreview(); _dirDlg.PopupCenteredRatio(0.7f); }
+                    else if (id == 3) { StopPreview(); _filesDlg.PopupCenteredRatio(0.7f); }
                     else if (id == 1) OpenConverter?.Invoke();
                     else NewSong?.Invoke();
                 };
@@ -121,7 +128,7 @@ namespace GuitarProGamer
                 };
                 return o;
             }
-            _source = Drop(InDialog ? Sources[..4] : Sources, 100); _tuning = Drop(Array.Empty<string>(), 115); _speed = Drop(Speeds, 100);
+            _source = Drop(InDialog ? Sources[..3] : Sources, 100); _tuning = Drop(Array.Empty<string>(), 115); _speed = Drop(Speeds, 100);
             _chords = Drop(ChordUse, 100); _level = Drop(Levels, 110); _sort = Drop(Sorts, 150);
             _source.TooltipText = I18n.T("Where the song comes from");
             _tuning.TooltipText = I18n.T("Tuning the song needs");
@@ -319,14 +326,13 @@ namespace GuitarProGamer
             _confirm = new ConfirmationDialog { Title = I18n.T("Delete song"), OkButtonText = I18n.T("Move to Trash"), CancelButtonText = I18n.T("Cancel") };
             _confirm.Confirmed += DoDelete;
             AddChild(_confirm);
-            _dirDlg = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Folder with songs (.gp3 .gp4 .gp5 .gpx .gp .rsong .psarc)") };
-            _dirDlg.DirSelected += p =>
-            {
-                var dirs = Cfg.GetStrList("song_dirs");
-                if (!dirs.Contains(p)) { dirs.Add(p); Cfg.SetList("song_dirs", dirs); }
-                Refresh();
-            };
+            _dirDlg = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Add the songs of a folder") };
+            _dirDlg.DirSelected += p => ImportSongs(() => SongFolder.Files(p).ToList());
             AddChild(_dirDlg);
+            _filesDlg = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenFiles, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Add songs"),
+                Filters = new[] { "*.gp3,*.gp4,*.gp5,*.gpx,*.gp,*.rsong ; " + I18n.T("Guitar Pro and converted songs") } };
+            _filesDlg.FilesSelected += paths => ImportSongs(() => paths);
+            AddChild(_filesDlg);
             _speed.Select(Math.Clamp(Cfg.GetI("lib_speed", 0), 0, Speeds.Length - 1)); _level.Select(Math.Clamp(Cfg.GetI("lib_level", 0), 0, Levels.Length - 1)); _chords.Select(Math.Clamp(Cfg.GetI("lib_chords", 0), 0, ChordUse.Length - 1));
             _tuningSel = Cfg.GetS("lib_tuning", "");
             int source = Cfg.GetI("lib_source", 0);
@@ -517,6 +523,25 @@ namespace GuitarProGamer
             }
         }
 
+        async void ImportSongs(Func<IEnumerable<string>> files)
+        {
+            if (_importing) return;
+            _importing = true;
+            _count.Text = I18n.T("Copying songs…");
+            string dir = SongFolder.Dir();
+            string error = "";
+            try
+            {
+                int failed = await Task.Run(() => SongFolder.ImportMany(files(), dir));
+                if (failed > 0) error = I18n.F("%d songs could not be copied.", failed);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { error = ex.Message; }
+            finally { _importing = false; }
+            if (!IsInstanceValid(this) || !IsInsideTree()) return;
+            if (error != "") { _error.DialogText = error; _error.PopupCentered(); }
+            if (IsVisibleInTree()) Refresh();
+        }
+
         public void FocusSearch() { _search.GrabFocus(); _search.SelectAll(); }
 
         void StartPackageScan()
@@ -524,10 +549,10 @@ namespace GuitarProGamer
             // Coalesce refreshes while the worker is reading manifest metadata.
             _rescan = _scan != null;
             if (_rescan || InDialog) return;
-            var folders = Cfg.GetStrList("song_dirs").Append(RocksmithCatalog.SteamDlc())
+            var folders = new[] { SongFolder.Dir(), RocksmithCatalog.SteamDlc() }
                 .Where(d => d.Length > 0).Distinct().ToArray();
             if (folders.Length == 0) return;
-            string output = SongCatalog.ConvDir();
+            string output = SongFolder.Dir();
             _scan = Task.Run(() => _rocksmith.Scan(folders, output));
         }
 
@@ -535,7 +560,7 @@ namespace GuitarProGamer
         {
             if (_catalog != null && !_catalog.IsCompleted) { _refreshAgain = true; return; }
             _refreshAgain = false;
-            _catalog = SongCatalog.ScanAsync(ExtraPaths?.Invoke());
+            _catalog = SongCatalog.ScanAsync();
             if (_catalog.IsCompleted && !_app.Dialogs.Conv.Visible) FinishRefresh();
             else _count.Text = I18n.T("Loading songs…");
         }
@@ -552,6 +577,7 @@ namespace GuitarProGamer
             // SongCatalog retains its list for background analysis. Only append packages to our own copy.
             var packages = _entries.Skip(_playableCount);
             _entries = scan.Result.ToList();
+            _statsSeen = -1;
             _playableCount = _entries.Count;
             StartPackageScan();
             if (_scan != null) _entries.AddRange(packages);
@@ -572,8 +598,11 @@ namespace GuitarProGamer
         Func<TrackStat, bool> _matches;
         void Apply()
         {
-            _statsSeen = SongCatalog.StatsVersion;
-            FillTunings();
+            if (_statsSeen != SongCatalog.StatsVersion)
+            {
+                _statsSeen = SongCatalog.StatsVersion;
+                FillTunings();
+            }
             // filters that are doing something are outlined, so it is clear why the list is short
             void Mark(OptionButton o, bool on) { if (on) o.AddThemeStyleboxOverride("normal", UiSkin.Box(Stage.Field, Stage.Mint, 10, 2)); else o.RemoveThemeStyleboxOverride("normal"); }
             Mark(_source, _source.Selected > 0); Mark(_tuning, _tuningSel != ""); Mark(_speed, _speed.Selected > 0); Mark(_chords, _chords.Selected > 0); Mark(_level, _level.Selected > 0);
@@ -583,7 +612,7 @@ namespace GuitarProGamer
             var favs = Favs().ToHashSet();
             var mine = string.Join(",", GuitarTuning()); var recent = Cfg.GetStrList("recent_songs");
             var speed = SpeedRange[Math.Max(_speed.Selected, 0)]; var chordR = ChordRange[Math.Max(_chords.Selected, 0)];
-            var rows = new List<(int i, int score)>();
+            var rows = new List<(int i, int score)>(_entries.Count);
             var trackQueries = numQ.Where(q => q.f is "npm" or "chords" or "fret").ToList();
             numQ.RemoveAll(q => q.f is "npm" or "chords" or "fret");
             string tuning = _tuningSel == "mine" ? mine : _tuningSel;
@@ -617,17 +646,20 @@ namespace GuitarProGamer
                 if (packageFile && (!e.Unconverted || !e.Path.GetFile().Equals(query.GetFile(), StringComparison.OrdinalIgnoreCase))) continue;
                 switch (source)
                 {
-                    case 1 when e.Source != "example": continue;
-                    case 2 when e.Source != "gp": continue;
-                    case 3 when e.Source != "converted": continue;
-                    case 4 when e.Unconverted: continue;
-                    case 5 when !e.Unconverted: continue;
+                    case 1 when e.Source != "gp": continue;
+                    case 2 when e.Source != "converted": continue;
+                    case 3 when e.Unconverted: continue;
+                    case 4 when !e.Unconverted: continue;
                 }
                 if (audioOnly && !e.Audio) continue;
                 if (_tab == 1 && !recent.Contains(e.Key)) continue;
                 if (_tab == 2 && !favs.Contains(e.Key)) continue;
                 if (_tab == 4 && e.Best.Plays > 0) continue;
-                if (numQ.Any(q => !NumOk(e, null, q))) continue;
+                if (numQ.Count > 0 && numQ.Any(q => !NumOk(e, null, q))) continue;
+                bool matchesText = true;
+                foreach (var term in terms)
+                    if (!e.Fold.Contains(term)) { matchesText = false; break; }
+                if (!matchesText) continue;
                 if (e.Unconverted)
                 {
                     if (constrained || _tab != 0) continue;
@@ -644,18 +676,17 @@ namespace GuitarProGamer
                     selected[i] = st?.Tracks.ElementAtOrDefault(pickTrack);
                 }
                 if (terms.Length == 0) { rows.Add((i, 0)); continue; }
-                int score = 0; bool ok = true;
+                int score = 0;
                 string tf = LibraryTracks.SearchText(e.Title), af = LibraryTracks.SearchText(e.Artist);
                 foreach (var t in terms)
                 {
-                    if (!e.Fold.Contains(t)) { ok = false; break; }
                     if (tf.StartsWith(t)) score += 0;
                     else if (tf.Contains(" " + t)) score += 1;
                     else if (tf.Contains(t)) score += 2;
                     else if (af.Contains(t)) score += 3;
                     else score += 4;
                 }
-                if (ok) rows.Add((i, score));
+                rows.Add((i, score));
             }
             int key = _sort.Selected;
             // songs still being analyzed go last in the sorts that need their data
@@ -700,23 +731,31 @@ namespace GuitarProGamer
             rows.Sort(Cmp);
             string keepKey = _sel >= 0 && _sel < _entries.Count ? _entries[_sel].Path : "";
             _building = true;
-            _shown.Clear(); _list.Clear();
-            var rootItem = _list.CreateItem();
+            // Sorting or updating stats usually keeps the same number of rows.
+            // Keep the native items and only rebind cells whose song changed.
+            if (rows.Count < _shown.Count) { _shown.Clear(); _list.Clear(); }
+            var rootItem = _list.GetRoot() ?? _list.CreateItem();
             var draw = Callable.From<TreeItem, Rect2>(DrawSong);
-            TreeItem reselect = null, firstItem = null;
-            foreach (var r in rows)
+            TreeItem reselect = null;
+            for (int pos = 0; pos < rows.Count; pos++)
             {
-                var e = _entries[r.i];
-                var it = _list.CreateItem(rootItem);
-                it.SetMetadata(0, r.i);
-                it.CustomMinimumHeight = InDialog ? 64 : 92;
-                it.SetCellMode(0, TreeItem.TreeCellMode.Custom);
-                it.SetCustomDrawCallback(0, draw);
-                it.SetTooltipText(0, $"{e.Title} · {e.Artist}\n{e.Path.GetFile()}");
-                _shown.Add(r.i);
-                firstItem ??= it;
-                if (e.Path == keepKey) reselect = it;
+                int index = rows[pos].i;
+                var e = _entries[index];
+                if (pos == _shown.Count)
+                {
+                    var item = _list.CreateItem(rootItem);
+                    item.CustomMinimumHeight = InDialog ? 64 : 92;
+                    item.SetCellMode(0, TreeItem.TreeCellMode.Custom);
+                    item.SetCustomDrawCallback(0, draw);
+                    _shown.Add((item, -1, null));
+                }
+                var row = _shown[pos];
+                if (row.index != index) row.item.SetMetadata(0, index);
+                if (row.entry != e) row.item.SetTooltipText(0, $"{e.Title} · {e.Artist}\n{e.Path.GetFile()}");
+                _shown[pos] = (row.item, index, e);
+                if (e.Path == keepKey) reselect = row.item;
             }
+            _list.QueueRedraw();
             _favorites = favs;
             int active = new[] { _source, _speed, _level, _chords, _tuning }.Count(o => o.Selected > 0) +
                 (_audio.ButtonPressed ? 1 : 0) + (_tab is 3 or 4 ? 1 : 0);
@@ -726,14 +765,15 @@ namespace GuitarProGamer
             if (_scan != null) _count.Text += "   ·   " + I18n.T("Checking Rocksmith…");
             else if (_entries.Count > _playableCount && _shown.Count > 0)
             {
-                int raw = _shown.Count(i => _entries[i].Unconverted);
+                int raw = _shown.Count(row => row.entry.Unconverted);
                 _count.Text += "   ·   " + I18n.F("%d playable · %d not converted", _shown.Count - raw, raw);
             }
             if (pend > 0) _count.Text += "   ·   " + I18n.F("analyzing %d songs…", pend);
             if (starter && pend == 0 && !InDialog && _entries.Count == _playableCount)
                 _count.Text += "   ·   " + _tabBtns[5].TooltipText;
+            if (_importing) _count.Text += "   ·   " + I18n.T("Copying songs…");
             _count.TooltipText = _count.Text;
-            var pick = reselect ?? firstItem;
+            var pick = reselect ?? _shown.FirstOrDefault().item;
             if (pick == null)
             {
                 _emptyLabel.Text = _scan != null ? I18n.T("Checking Rocksmith…") :
@@ -857,9 +897,7 @@ namespace GuitarProGamer
                 _packageStatus.Text = I18n.T("Convert this package to play or preview the song.");
                 return;
             }
-            _actions.GetPopup().SetItemDisabled(2, e.Source == "example");
-            _actions.GetPopup().SetItemDisabled(3, e.Source != "converted");
-            _dTitle.Text = _dTitle.TooltipText = e.Title;
+                        _dTitle.Text = _dTitle.TooltipText = e.Title;
             _dArtist.Text = e.Artist;
             var bits = new List<string>();
             if (e.Bpm > 0) bits.Add($"{e.Bpm:0} BPM");
@@ -958,7 +996,7 @@ namespace GuitarProGamer
 
         public void GuitarMove(GuitarNav.Move move)
         {
-            if (Window.GetFocusedWindow() is Godot.Popup || _confirm.Visible || _dirDlg.Visible || _error.Visible || !IsVisibleInTree() || _sel < 0) return;
+            if (Window.GetFocusedWindow() is Godot.Popup || _confirm.Visible || _dirDlg.Visible || _filesDlg.Visible || _error.Visible || !IsVisibleInTree() || _sel < 0) return;
             if (move == GuitarNav.Move.Enter) { if (_debounce <= 0) PlaySelected(); return; }
             var row = _list.GetSelected();
             if (row == null) return;
@@ -1037,7 +1075,7 @@ namespace GuitarProGamer
 
         void AskDelete()
         {
-            if (_sel < 0 || _entries[_sel].Source != "converted" || InDialog) return;
+            if (_sel < 0 || _entries[_sel].Unconverted || InDialog) return;
             _deletePath = _entries[_sel].Path;
             _confirm.DialogText = I18n.T("Move only this song file to Trash? Other files in its folder will be kept.") + "\n\n" + _deletePath;
             _confirm.PopupCentered();
@@ -1045,7 +1083,7 @@ namespace GuitarProGamer
 
         internal static Error TrashSong(string path)
         {
-            if (string.IsNullOrEmpty(path) || path.StartsWith("res://") || path.GetExtension().ToLowerInvariant() != "rsong")
+            if (string.IsNullOrEmpty(path) || path.StartsWith("res://") || !SongLoader.Supported.Contains(path.GetExtension().ToLowerInvariant()))
                 return Error.InvalidParameter;
             string absolute = ProjectSettings.GlobalizePath(path);
             if (!System.IO.File.Exists(absolute)) return Error.FileNotFound;

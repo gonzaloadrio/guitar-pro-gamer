@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -22,7 +23,21 @@ namespace GuitarProGamer
             0x69, 0x70, 0xCE, 0xA0, 0x91, 0x92, 0xC0, 0xE6, 0xCD, 0xA6, 0x76, 0xCC, 0x98, 0x38, 0x28, 0x9D
         };
 
-        const uint FretHandMute = 0x08, Mute = 0x020000;
+        const uint FretHandMute = 0x08, Mute = 0x020000, Parent = 0x08000000;
+        static readonly (uint mask, Tech tech)[] Masks =
+        {
+            (0x10, Tech.Tremolo), (0x20, Tech.Harmonic), (0x40, Tech.PalmMute), (0x80, Tech.Slap), (0x100, Tech.Pop),
+            (0x200, Tech.HammerOn), (0x400, Tech.PullOff), (0x4000, Tech.Tap), (0x8000, Tech.PinchHarmonic),
+            (0x10000, Tech.Vibrato), (0x40000, Tech.Ignore), (0x04000000, Tech.Accent),
+        };
+
+        static (Tech tech, int slideTo) Techniques(uint mask, int slide, int unpitched)
+        {
+            Tech t = Tech.None;
+            foreach (var (bit, tech) in Masks) if ((mask & bit) != 0) t |= tech;
+            if (slide >= 0) return (t | Tech.Slide, slide);
+            return unpitched >= 0 ? (t | Tech.SlideOut, unpitched) : (t, -1);
+        }
         const int MaxPlain = 64 << 20;
 
         public static (RsData data, string error) Parse(byte[] bytes, bool mac)
@@ -112,18 +127,27 @@ namespace GuitarProGamer
             }
             var chordMasks = new uint[Count(r, 2376)][];    // per-string techniques of chords
             var chordBends = new float[chordMasks.Length][];
+            var chordShapes = new Tech[chordMasks.Length][];
+            var chordSlides = new (int slide, int unpitched)[chordMasks.Length][];
             for (int i = 0; i < chordMasks.Length; i++)
             {
                 chordMasks[i] = new uint[6];
                 for (int s = 0; s < 6; s++) chordMasks[i][s] = r.ReadUInt32();
                 chordBends[i] = new float[6];
+                chordShapes[i] = new Tech[6];
+                chordSlides[i] = new (int, int)[6];
                 for (int s = 0; s < 6; s++)    // 32 bend points (time, step, flags) and how many are used
                 {
-                    var steps = new float[32];
-                    for (int k = 0; k < 32; k++) { Skip(r, 4); steps[k] = r.ReadSingle(); Skip(r, 4); }
-                    for (int k = 0, used = Math.Clamp(r.ReadInt32(), 0, 32); k < used; k++) chordBends[i][s] = Math.Max(chordBends[i][s], steps[k]);
+                    var points = new (double time, double step)[32];
+                    for (int k = 0; k < 32; k++) { points[k].time = r.ReadSingle(); points[k].step = r.ReadSingle(); Skip(r, 4); }
+                    var used = points.Take(Math.Clamp(r.ReadInt32(), 0, 32)).ToList();
+                    foreach (var p in used) chordBends[i][s] = Math.Max(chordBends[i][s], (float)p.step);
+                    // times are those of the first strum, so only the release can be told apart here
+                    chordShapes[i][s] = Bends.Shape(double.NegativeInfinity, chordBends[i][s], used);
                 }
-                Skip(r, 2376 - 24 - 6 * 388);
+                var slides = r.ReadBytes(12);
+                for (int s = 0; s < 6; s++) chordSlides[i][s] = ((sbyte)slides[s], (sbyte)slides[6 + s]);
+                Skip(r, 12);    // vibrato
             }
             // Vocal files carry lyric glyph tables after the lyrics; instrument files have neither.
             int vocals = Count(r, 60);
@@ -154,7 +178,7 @@ namespace GuitarProGamer
                 Skip(r, 48);
                 d.Sections.Add((name, number, start));
             }
-            for (int i = 0, n = Count(r, 4); i < n; i++) ReadLevel(r, d, chordMasks, chordBends);
+            for (int i = 0, n = Count(r, 4); i < n; i++) ReadLevel(r, d, chordMasks, chordBends, chordShapes, chordSlides);
 
             Skip(r, 32 + 8);     // score data, first beat length, start time
             byte capo = r.ReadByte();
@@ -170,7 +194,7 @@ namespace GuitarProGamer
             return d;
         }
 
-        static void ReadLevel(BinaryReader r, RsData d, uint[][] chordMasks, float[][] chordBends)
+        static void ReadLevel(BinaryReader r, RsData d, uint[][] chordMasks, float[][] chordBends, Tech[][] chordShapes, (int slide, int unpitched)[][] chordSlides)
         {
             int difficulty = r.ReadInt32();
             var level = d.Levels[difficulty] = new RsLevel();
@@ -186,14 +210,21 @@ namespace GuitarProGamer
                 int str = r.ReadByte(), fret = r.ReadByte();
                 Skip(r, 2);
                 int chordId = r.ReadInt32(), chordNotesId = r.ReadInt32();
-                Skip(r, 8 + 4 + 6 + 7 + 2);
+                Skip(r, 8 + 4 + 6);
+                int slideTo = r.ReadSByte(), slideOut = r.ReadSByte();
+                Skip(r, 5);          // left hand, tap, pick direction, slap, pluck
+                int vibrato = r.ReadInt16();
                 float sustain = r.ReadSingle();
                 float bend = r.ReadSingle();    // highest point of the bend
-                SkipArray(r, 12);    // bend values
+                var points = new (double time, double step)[Count(r, 12)];    // bend values
+                for (int k = 0; k < points.Length; k++) { points[k].time = r.ReadSingle(); points[k].step = r.ReadSingle(); Skip(r, 4); }
 
                 if (chordId == -1)
                 {
-                    level.Notes.Add(new RsNote { Time = time, String = str, Fret = fret, Sustain = sustain, Bend = bend, Mute = (mask & Mute) != 0 });
+                    var (tech, to) = Techniques(mask, slideTo, slideOut);
+                    if (vibrato > 0) tech |= Tech.Vibrato;
+                    tech |= Bends.Shape(time, bend, points.ToList());
+                    level.Notes.Add(new RsNote { Time = time, String = str, Fret = fret, Sustain = sustain, Bend = bend, Mute = (mask & Mute) != 0, Tech = tech, SlideTo = to, LinkNext = (mask & Parent) != 0 });
                     continue;
                 }
                 if (chordId < 0 || chordId >= d.Templates.Count) continue;
@@ -204,7 +235,11 @@ namespace GuitarProGamer
                 {
                     if (template.Frets[s] < 0) continue;
                     bool dead = (mask & (Mute | FretHandMute)) != 0 || techniques != null && (techniques[s] & (Mute | FretHandMute)) != 0;
-                    chord.Notes.Add(new RsChordNote { String = s, Fret = template.Frets[s], LeftHand = template.Fingers[s], Sustain = sustain, Bend = techniques != null ? chordBends[chordNotesId][s] : 0, Mute = dead });
+                    bool own = techniques != null;
+                    var (tech, to) = Techniques(mask | (own ? techniques[s] : 0), own ? chordSlides[chordNotesId][s].slide : -1, own ? chordSlides[chordNotesId][s].unpitched : -1);
+                    if (own) tech |= chordShapes[chordNotesId][s];
+                    chord.Notes.Add(new RsChordNote { String = s, Fret = template.Frets[s], LeftHand = template.Fingers[s], Sustain = sustain, Bend = own ? chordBends[chordNotesId][s] : 0, Mute = dead,
+                        Tech = tech, SlideTo = to, LinkNext = ((mask | (own ? techniques[s] : 0)) & Parent) != 0 });
                 }
                 level.Chords.Add(chord);
             }

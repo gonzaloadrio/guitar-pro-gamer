@@ -170,6 +170,33 @@ namespace GuitarProGamer
         static int ToInt(string s, int d = 0) => int.TryParse(s, out var v) ? v : d;
         static double ToD(string s, double d = 0) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : d;
 
+        // ------------------------------------------------------------ techniques
+        static Tech BendShape(Dictionary<string, XElement> props)
+        {
+            double Value(string name) => props.TryGetValue(name, out var p) ? ToD(Text(p, "Float")) / 50.0 : 0;
+            double origin = Value("BendOriginValue"), middle = Value("BendMiddleValue"), end = Value("BendDestinationValue");
+            double top = Math.Max(origin, Math.Max(middle, end));
+            return Bends.Shape(0, top, new() { (0, origin), (1, middle), (2, end) });
+        }
+
+        static void GpifTechniques(XElement nt, Dictionary<string, XElement> props, RawNote note)
+        {
+            if (props.ContainsKey("PalmMuted")) note.Tech |= Tech.PalmMute;
+            if (props.ContainsKey("Tapped")) note.Tech |= Tech.Tap;
+            if (props.ContainsKey("HopoOrigin")) note.Hammer = true;
+            if (props.TryGetValue("HarmonicType", out var h))
+                note.Tech |= Text(h, "HType") == "Natural" ? Tech.Harmonic : Tech.PinchHarmonic;
+            if (props.TryGetValue("Slide", out var s))
+            {
+                int flags = ToInt(Text(s, "Flags"));
+                if ((flags & 3) != 0) note.SlideNext = (flags & 2) != 0 ? 2 : 1;
+                else if ((flags & 12) != 0) { note.Tech |= Tech.SlideOut; note.SlideTo = (flags & 4) != 0 ? Math.Max(0, note.Fret - 4) : note.Fret + 4; }
+            }
+            if (Find(nt, "Vibrato") != null) note.Tech |= Tech.Vibrato;
+            if (Find(nt, "Accent") != null) note.Tech |= Tech.Accent;
+            note.Finger = Text(nt, "LeftFingering") switch { "I" => 1, "M" => 2, "A" => 3, "C" => 4, _ => -1 };
+        }
+
         // ------------------------------------------------------------ song
         public static (SSong song, string error) Parse(string path)
         {
@@ -195,6 +222,7 @@ namespace GuitarProGamer
             var rhythms = ById(root, "Rhythms", "Rhythm");
             var measures = new List<SMeasure>();
             var mbars = new List<string[]>();
+            var repeats = new List<BarRepeat>();
             int start = TPQ, i = 0;
             foreach (var mb in FindAll(Find(root, "MasterBars"), "MasterBar"))
             {
@@ -211,6 +239,16 @@ namespace GuitarProGamer
                 }
                 measures.Add(new SMeasure(i + 1, start, length, num, den, marker));
                 mbars.Add(Tokens(Text(mb, "Bars")));
+                var rep = new BarRepeat();
+                var sign = Find(mb, "Repeat");
+                if (sign != null)
+                {
+                    rep.Open = Attr(sign, "start") == "true";
+                    if (Attr(sign, "end") == "true") rep.Close = Math.Max(1, ToInt(Attr(sign, "count", "2")) - 1);
+                }
+                foreach (var ending in Tokens(Text(mb, "AlternateEndings")))
+                    if (ToInt(ending) is >= 1 and <= 8) rep.Endings |= 1 << (ToInt(ending) - 1);
+                repeats.Add(rep);
                 start += length;
                 i++;
             }
@@ -243,6 +281,7 @@ namespace GuitarProGamer
             song.Artist = Text(score, "Artist");
             if (song.Title == "") song.Title = Path.GetFileNameWithoutExtension(path);
             song.Tempos = tempos;
+            var built = new List<(string name, List<int> orig, int capo, List<RawBeat> beats)>();
             for (int posT = 0; posT < ord2.Count; posT++)
             {
                 var tr = tdict[ord2[posT]];
@@ -274,12 +313,18 @@ namespace GuitarProGamer
                     if (posT >= mbars[mi].Length || !bars.ContainsKey(mbars[mi][posT])) continue;
                     var bar = bars[mbars[mi][posT]];
                     var vids = Tokens(Text(bar, "Voices")).Where(v => v != "-1").ToList();
-                    if (vids.Count == 0 || !voices.ContainsKey(vids[0])) continue;
+                    var main = new List<RawBeat>();
+                    var other = new List<RawBeat>();
+                    for (int voice = 0; voice < vids.Count; voice++)
+                    {
+                    var vid = vids[voice];
+                    if (!voices.ContainsKey(vid)) continue;
                     int tick = ms.Start;
-                    foreach (var bid in Tokens(Text(voices[vids[0]], "Beats")))
+                    var graces = new Dictionary<int, int>();
+                    foreach (var bid in Tokens(Text(voices[vid], "Beats")))
                     {
                         if (!beatsEl.TryGetValue(bid, out var bt)) continue;
-                        if (Find(bt, "GraceNotes") != null) continue;
+                        bool graceBeat = Find(bt, "GraceNotes") != null;
                         var rhN = Find(bt, "Rhythm");
                         XElement rh = null;
                         if (rhN != null) rhythms.TryGetValue(Attr(rhN, "ref"), out rh);
@@ -311,7 +356,11 @@ namespace GuitarProGamer
                                 foreach (var point in new[] { "BendOriginValue", "BendMiddleValue", "BendDestinationValue" })
                                     if (props.TryGetValue(point, out var bp) && double.TryParse(Text(bp, "Float"), System.Globalization.CultureInfo.InvariantCulture, out var v))
                                         bend = Math.Max(bend, Math.Min(v / 50.0, 6.0));
-                            if (st >= 1 && st <= nstr) raw.Add(new RawNote(st, fr, kind) { Bend = bend });
+                            if (st < 1 || st > nstr) continue;
+                            var note = new RawNote(st, fr, kind) { Bend = bend };
+                            if (bend > 0) note.Tech |= BendShape(props);
+                            GpifTechniques(nt, props, note);
+                            raw.Add(note);
                         }
                         string sdir = "";
                         foreach (var pr in Iter(bt, "Property"))
@@ -323,13 +372,36 @@ namespace GuitarProGamer
                                 if (d == "up" || d == "down") sdir = d;
                             }
                         }
+                        // ornaments take no time of their own: they are marked on the note they lead into
+                        if (graceBeat) { foreach (var g in raw) graces[g.String] = g.Fret; continue; }
+                        var beatTech = Find(bt, "Tremolo") != null ? Tech.Tremolo : Tech.None;
+                        foreach (var pr in Iter(bt, "Property"))
+                        {
+                            if (Attr(pr, "name") == "Slapped") beatTech |= Tech.Slap;
+                            if (Attr(pr, "name") == "Popped") beatTech |= Tech.Pop;
+                        }
+                        foreach (var note in raw)
+                        {
+                            note.Tech |= beatTech;
+                            if (graces.Remove(note.String, out var gf)) { note.Tech |= Tech.Grace; note.GraceFret = gf; }
+                        }
                         if (raw.Count > 0)
-                            rawBeats.Add(new RawBeat { Tick = tick, Dur = dur, Notes = raw, Text = Text(bt, "FreeText"), Measure = ms.Number, Stroke = sdir,
+                            (voice == 0 ? main : other).Add(new RawBeat { Tick = tick, Dur = dur, Notes = raw, Text = Text(bt, "FreeText"), Measure = ms.Number, Stroke = sdir,
                                 Chord = cnames.TryGetValue(Text(bt, "Chord"), out var cn) ? cn : "" });
                         tick += dur;
                     }
+                    if (voice > 0) { main = TrackBuilder.MergeVoices(main, other); other = new(); }
+                    }
+                    rawBeats.AddRange(main);
                 }
-                var td = TrackBuilder.BuildTrack(Text(tr, "Name", I18n.T("Track")), orig, measures, rawBeats, capo);
+                TrackBuilder.LinkPairs(rawBeats);
+                built.Add((Text(tr, "Name", I18n.T("Track")), orig, capo, rawBeats));
+            }
+            List<List<RawBeat>> unrolled;
+            (measures, unrolled, song.Tempos) = Repeats.Unroll(measures, built.Select(b => b.beats).ToList(), song.Tempos, repeats);
+            for (int i2 = 0; i2 < built.Count; i2++)
+            {
+                var td = TrackBuilder.BuildTrack(built[i2].name, built[i2].orig, measures, unrolled[i2], built[i2].capo);
                 if (td != null) song.Tracks.Add(td);
             }
             if (song.Tracks.Count == 0) return (null, I18n.T("The file has no guitar tracks with notes."));

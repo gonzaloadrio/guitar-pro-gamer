@@ -112,6 +112,7 @@ namespace GuitarProGamer
                 Progress(0);
                 var (d, e) = sng ? RsSng.Parse(raw, name.Contains("/macos/")) : RsArrangement.Parse(raw, Progress);
                 if (d != null && sng) ApplyManifest(ps, name, d);
+                if (d != null) d.CentOffset = CentOffset(ps, name);
                 doneBytes += span;
                 if (d == null) { Warnings.Add($"{name.GetFile()}: {e}"); continue; }
                 parsed.Add((kind, d));
@@ -126,7 +127,7 @@ namespace GuitarProGamer
             var song = new SSong
             {
                 Title = Title != "" ? Title : psarcPath.GetFile().GetBaseName(), Artist = Artist, Album = first.Album, Year = first.Year,
-                Tempos = tempos, BeatTimes = times
+                Tempos = tempos, BeatTimes = times, CentOffset = first.CentOffset
             };
             MarkSections(first.Sections, measures, times);
             int made = 0;
@@ -144,7 +145,11 @@ namespace GuitarProGamer
             string cover = Cover(ps, dir);
             if (cover != "") song.CoverPath = dir.PathJoin(cover);
             if (IsCancelled()) return "cancelled";
-            if (ConvertAudio)
+            // Decoding and compressing the audio is most of the work, and a new conversion of the same package gives the
+            // same recording: keep the one that is already there. Delete the file to have it made again.
+            string kept = new[] { "audio.ogg", "audio.wav" }.FirstOrDefault(f => System.IO.File.Exists(dir.PathJoin(f)));
+            if (kept != null) song.AudioPath = dir.PathJoin(kept);
+            else if (ConvertAudio)
             {
                 string a = Audio(ps, dir);
                 if (a != "") song.AudioPath = dir.PathJoin(a);
@@ -197,6 +202,17 @@ namespace GuitarProGamer
                     && p.TryGetProperty("pathBass", out var bass) && bass.ToString() == "1");
             }
             catch (Exception err) when (err is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException) { }
+        }
+
+        /// <summary>How far from A = 440 the recording is tuned, as written in the arrangement's manifest.</summary>
+        static double CentOffset(Psarc ps, string arrangement)
+        {
+            string file = arrangement.GetFile().GetBaseName() + ".json";
+            string json = ps.Names.FirstOrDefault(n => n.StartsWith("manifests/") && n.GetFile() == file);
+            if (json == null) return 0;
+            var m = System.Text.RegularExpressions.Regex.Match(System.Text.Encoding.UTF8.GetString(ps.Read(json)), "\"CentOffset\"\\s*:\\s*\"?(-?[0-9.]+)");
+            double v = m.Success ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+            return Math.Abs(v) <= 100 ? v : 0;      // larger values mean an octave shift, not a detuned recording
         }
 
         internal static List<(string name, string kind)> Arrangements(Psarc ps)
@@ -316,7 +332,7 @@ namespace GuitarProGamer
             for (int i = 0; i < nstr; i++)
             {
                 int rs = nstr - 1 - i;
-                orig.Add(bas[rs] + d.Tuning[rs]);
+                orig.Add(bas[rs] + d.Tuning[rs] + (bass ? 0 : d.Capo));
             }
             var variants = new List<(string suffix, int target)> { ("", 99999) };
             List<int> heroes = new();
@@ -326,11 +342,40 @@ namespace GuitarProGamer
             foreach (var (suffix, target) in variants)
             {
                 var beats = BeatsForLevel(d, target, times, measures, nstr);
+                if (!bass && d.Capo > 0) RelativeToCapo(beats, d.Capo);
                 if (beats.Count == 0) continue;
                 var tr = TrackBuilder.BuildTrack(KindName(kind) + suffix, orig, measures, beats, d.Capo);
                 if (tr != null) o.Add(tr);
             }
             return o;
+        }
+
+        /// <summary>Rocksmith numbers frets from the nut and writes 0 for a string held only by the capo. The app, like
+        /// tablature, counts from the capo.</summary>
+        internal static void RelativeToCapo(List<RawBeat> beats, int capo)
+        {
+            foreach (var n in beats.SelectMany(b => b.Notes))
+            {
+                if (n.Fret > 0) n.Fret = Math.Max(0, n.Fret - capo);
+                if (n.SlideTo >= 0) n.SlideTo = Math.Max(0, n.SlideTo - capo);
+            }
+        }
+
+        /// <summary>Marks the notes that carry on from the previous one on their string (linkNext in the chart).</summary>
+        static void ResolveLinks(List<RawBeat> beats, HashSet<RawNote> linking)
+        {
+            var last = new Dictionary<int, RawNote>();
+            foreach (var b in beats)
+                foreach (var n in b.Notes)
+                {
+                    if (last.TryGetValue(n.String, out var from) && linking.Contains(from) && n.Kind == NoteKind.Normal)
+                    {
+                        // same pitch held on: a tie; anything else (slide target, further bend) is heard but not picked
+                        if (from.Fret == n.Fret && from.Bend == n.Bend && n.Bend == 0 && n.SlideTo < 0) n.Kind = NoteKind.Tie;
+                        else n.Tech |= Tech.Linked;
+                    }
+                    last[n.String] = n;
+                }
         }
 
         class Slot { public int Tick, Dur; public List<RawNote> Notes = new(); public string Chord = "", Stroke = ""; }
@@ -353,6 +398,7 @@ namespace GuitarProGamer
                     ranges.Add((t0, t1, lv));
                 }
             var byTick = new Dictionary<int, Slot>();
+            var linking = new HashSet<RawNote>();
             foreach (var r in ranges)
             {
                 var lv = d.Levels[r.level];
@@ -364,7 +410,9 @@ namespace GuitarProGamer
                     if (!byTick.TryGetValue(tk, out var e)) { e = new Slot { Tick = tk }; byTick[tk] = e; }
                     int st = nstr - nt.String;
                     if (st < 1 || st > nstr) continue;
-                    e.Notes.Add(new RawNote(st, nt.Fret, nt.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = nt.Bend });
+                    var raw = new RawNote(st, nt.Fret, nt.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = nt.Bend, Tech = nt.Tech, SlideTo = nt.SlideTo };
+                    if (nt.LinkNext) linking.Add(raw);
+                    e.Notes.Add(raw);
                     e.Dur = Math.Max(e.Dur, DurTicks(times, t, nt.Sustain, tk));
                 }
                 foreach (var ch in lv.Chords)
@@ -383,7 +431,11 @@ namespace GuitarProGamer
                             int st2 = nstr - cn.String;
                             if (st2 >= 1 && st2 <= nstr)
                             {
-                                e2.Notes.Add(new RawNote(st2, cn.Fret, cn.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = cn.Bend });
+                                // the fingering may only be written in the chord template
+                                int finger = cn.LeftHand >= 0 ? cn.LeftHand : tpl != null && cn.String >= 0 && cn.String < 6 ? tpl.Fingers[cn.String] : -1;
+                                var raw = new RawNote(st2, cn.Fret, cn.Mute ? NoteKind.Dead : NoteKind.Normal) { Bend = cn.Bend, Tech = cn.Tech, SlideTo = cn.SlideTo, Finger = finger };
+                                if (cn.LinkNext) linking.Add(raw);
+                                e2.Notes.Add(raw);
                                 e2.Dur = Math.Max(e2.Dur, DurTicks(times, t2, cn.Sustain, tk2));
                             }
                         }
@@ -392,7 +444,12 @@ namespace GuitarProGamer
                     {
                         // repeated chord with no notes of its own: taken from the template
                         for (int s = 0; s < Math.Min(nstr, 6); s++)
-                            if (tpl.Frets[s] >= 0) e2.Notes.Add(new RawNote(nstr - s, tpl.Frets[s]));
+                            if (tpl.Frets[s] >= 0)
+                            {
+                                var raw = new RawNote(nstr - s, tpl.Frets[s], ch.Mute ? NoteKind.Dead : NoteKind.Normal) { Tech = ch.Tech, Finger = tpl.Fingers[s] };
+                                if (ch.LinkNext) linking.Add(raw);
+                                e2.Notes.Add(raw);
+                            }
                     }
                     if (e2.Notes.Count == 0) continue;
                     byTick[tk2] = e2;
@@ -408,6 +465,7 @@ namespace GuitarProGamer
                 if (tk3 < measures[0].Start - 60) continue;      // before the first bar there is nothing to play
                 beats.Add(new RawBeat { Tick = tk3, Dur = Math.Max(e3.Dur, 120), Notes = e3.Notes, Text = "", Measure = measures[mi].Number, Stroke = e3.Stroke, Chord = e3.Chord });
             }
+            ResolveLinks(beats, linking);
             return beats;
         }
 

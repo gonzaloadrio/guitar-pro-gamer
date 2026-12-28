@@ -6,7 +6,7 @@ Guitar amp + viewer + game to learn Guitar Pro songs with your real guitar (plug
 the notes and chords travel down a neon fretboard towards the hit plane, the app listens to your guitar (pitch / chord
 detection) and scores you.
 
-* Formats: `.gp3 .gp4 .gp5 .gpx .gp` (also drag & drop) and converted songs (`.rsong`). The library also lists Rocksmith `.psarc` packages from the Steam `dlc` folder on Linux and folders you add. Under **Filters**, choose **Playable** or **Not converted**. Conversion reads guitar or bass arrangements in XML or, if there is none, in the compiled SNG format of official packages. Packages that bundle several songs (such as `songs.psarc`) are not supported.
+* Formats: `.gp3 .gp4 .gp5 .gpx .gp` (also drag & drop) and converted songs (`.rsong`). All your songs live in one folder, `GuitarProGamer/songs` inside your music folder (change it under **Manage**): the examples shipped with the app are copied there, and so are conversions and any file or folder you add or drop. The library also lists Rocksmith `.psarc` packages found there and in the Steam `dlc` folder on Linux. Under **Filters**, choose **Playable** or **Not converted**. Conversion reads guitar or bass arrangements in XML or, if there is none, in the compiled SNG format of official packages. Packages that bundle several songs (such as `songs.psarc`) are not supported.
 * Modes: *Listen and watch*, *Learn* (waits for you) and *Challenge* (timing + pitch scoring, stars, XP and levels).
 * Built-in amp with presets, guided tuner, chord-change trainer, spectrogram, loop of bars, speed control, backing audio for converted songs.
 * Languages: English and Spanish (Settings).
@@ -53,6 +53,8 @@ The UI is built in code (no `.tscn` per screen); `scenes/Main.tscn` only hosts t
 
 ```
 godot-mono --headless --path . res://scenes/SelfTest.tscn                      # parsers, DSP, round trips
+# Queue of 10,001 files, cancellation, 2,000 synthetic conversions and filtering
+XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 120 --path . -- --converter-test
 godot-mono --headless --path . res://scenes/SelfTest.tscn -- "--convert=song.psarc --audio"
 
 # simulated student feeding synthetic guitar audio through the real judge (needs a display; xvfb works)

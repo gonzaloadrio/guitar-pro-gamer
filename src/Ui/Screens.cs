@@ -367,7 +367,6 @@ namespace GuitarProGamer
         {
             Lib = new LibraryView(a, true) { CustomMinimumSize = new Vector2(1050, 572) };
             Lib.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
-            Lib.ExtraPaths = () => app.Songs.Library.Select(e => e.Path);
             Lib.BackPressed += Close;
             Lib.OpenConverter += () => { Close(); app.Dialogs.Conv.Open(); };
             Lib.ManageLibrary += () => app.Dialogs.Manager.Open();

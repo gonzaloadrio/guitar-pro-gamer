@@ -25,7 +25,10 @@ namespace GuitarProGamer
                     foreach (var n in e.Notes)
                     {
                         var note = new JsonArray(n.String, n.Fret, n.Midi, n.Kind, n.Finger);
-                        if (n.Bend > 0) note.Add(Math.Round(n.Bend, 2));    // optional: older files have five values
+                        // optional tail, so that older files (five values) still load
+                        bool extra = n.Tech != Tech.None || n.SlideTo >= 0 || n.GraceFret >= 0;
+                        if (n.Bend > 0 || extra) note.Add(Math.Round(n.Bend, 2));
+                        if (extra) { note.Add((int)n.Tech); note.Add(n.SlideTo); note.Add(n.GraceFret); }
                         ns.Add(note);
                     }
                     evs.Add(new JsonArray(e.Tick, e.Dur, ns, e.Text, e.Measure, e.Chord, e.Stroke, e.StrokeAuto));
@@ -39,7 +42,7 @@ namespace GuitarProGamer
             {
                 ["version"] = Version, ["title"] = song.Title, ["artist"] = song.Artist, ["album"] = song.Album, ["year"] = song.Year,
                 ["tempos"] = tempos, ["audio"] = System.IO.Path.GetFileName(song.AudioPath), ["cover"] = System.IO.Path.GetFileName(song.CoverPath),
-                ["beat_times"] = bt, ["tracks"] = tracks
+                ["beat_times"] = bt, ["cents"] = song.CentOffset, ["tracks"] = tracks
             };
         }
 
@@ -65,6 +68,7 @@ namespace GuitarProGamer
             string dir = path.GetBaseDir();
             if (S(d["audio"]) != "" && Godot.FileAccess.FileExists(dir.PathJoin(S(d["audio"])))) s.AudioPath = dir.PathJoin(S(d["audio"]));
             if (S(d["cover"]) != "" && Godot.FileAccess.FileExists(dir.PathJoin(S(d["cover"])))) s.CoverPath = dir.PathJoin(S(d["cover"]));
+            if (d["cents"] != null) s.CentOffset = Cfg.Num(d["cents"]);
             if (d["beat_times"] is JsonArray bta) s.BeatTimes = bta.Select(v => Cfg.Num(v)).ToArray();
             if (d["tempos"] is JsonArray ta) foreach (var t in ta) s.Tempos.Add((I(t[0]), Cfg.Num(t[1])));
             foreach (var tdn in (JsonArray)d["tracks"])
@@ -77,7 +81,15 @@ namespace GuitarProGamer
                 foreach (var e in (JsonArray)td["events"])
                 {
                     var ev = new SEvent { Tick = I(e[0]), Dur = I(e[1]) };
-                    foreach (var n in (JsonArray)e[2]) ev.Notes.Add(new SNote(I(n[0]), I(n[1]), I(n[2]), S(n[3]), I(n[4])) { Bend = ((JsonArray)n).Count > 5 ? Cfg.Num(n[5]) : 0 });
+                    foreach (var n in (JsonArray)e[2])
+                    {
+                        var note = new SNote(I(n[0]), I(n[1]), I(n[2]), S(n[3]), I(n[4]));
+                        int count = ((JsonArray)n).Count;
+                        if (count > 5) note.Bend = Cfg.Num(n[5]);
+                        if (count > 8) { note.Tech = (Tech)I(n[6]); note.SlideTo = I(n[7]); note.GraceFret = I(n[8]); }
+                        if (note.Tech.HasFlag(Tech.Harmonic)) note.Shift = Technique.HarmonicShift(note.Fret);
+                        ev.Notes.Add(note);
+                    }
                     ev.Text = S(e[3]); ev.Measure = I(e[4]); ev.Chord = S(e[5]); ev.Stroke = S(e[6]); ev.StrokeAuto = e[7].GetValue<bool>();
                     tr.Events.Add(ev);
                 }

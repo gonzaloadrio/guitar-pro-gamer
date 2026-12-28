@@ -91,6 +91,36 @@ namespace GuitarProGamer
             }
         }
 
+        void SongFolderChecks()
+        {
+            GD.Print("== songs folder");
+            string root = System.IO.Directory.CreateTempSubdirectory("gpg-folder-").FullName;
+            string songs = root.PathJoin("songs"), outside = root.PathJoin("outside"), converted = outside.PathJoin("band_song");
+            System.IO.Directory.CreateDirectory(converted);
+            System.IO.File.WriteAllText(outside.PathJoin("tune.gp5"), "one");
+            System.IO.File.WriteAllText(converted.PathJoin("cancion.rsong"), "{}");
+            System.IO.File.WriteAllText(converted.PathJoin("audio.ogg"), "audio");
+            string before = SongFolder.Dir();
+            Cfg.Set("songs_dir", songs, false);
+            try
+            {
+                Check(SongFolder.ImportFolder(outside) == 0 && SongFolder.ImportFolder(outside) == 0 && SongFolder.Files(songs).Count() == 2,
+                    "import a folder once, converted songs included");
+                Check(System.IO.File.Exists(songs.PathJoin("band_song/audio.ogg")) && System.IO.File.Exists(outside.PathJoin("tune.gp5")),
+                    "audio comes along and the original stays");
+                System.IO.File.WriteAllText(outside.PathJoin("tune.gp5"), "two");
+                Check(SongFolder.Import(outside.PathJoin("tune.gp5")).GetFile() == "tune (2).gp5", "a different song with the same name is kept");
+                Check(SongFolder.Import(songs.PathJoin("tune.gp5")) == songs.PathJoin("tune.gp5"), "a song of the folder is not copied again");
+                Check(SongCatalog.KeyFor(songs.PathJoin("loose.rsong")) == "loose.rsong" &&
+                    SongCatalog.KeyFor(songs.PathJoin("band_song/cancion.rsong")) == "band_song.rsong", "progress keys");
+            }
+            finally
+            {
+                Cfg.Set("songs_dir", before, false);
+                System.IO.Directory.Delete(root, true);
+            }
+        }
+
         void TuningChecks()
         {
             GD.Print("== guided tuner");
@@ -390,6 +420,57 @@ namespace GuitarProGamer
                 !GameSession.Ranked(2, false, false, 0, 0.75), "only full original challenges at tempo qualify");
         }
 
+        void TechniqueChecks()
+        {
+            GD.Print("== techniques");
+            string Order(params BarRepeat[] bars) => string.Join("", System.Linq.Enumerable.Select(Repeats.Order(bars), i => (char)('A' + i)));
+            var plain = new BarRepeat();
+            var open = new BarRepeat { Open = true };
+            Check(Order(plain, open, new BarRepeat { Close = 1 }, plain) == "ABCBCD", "repeat played twice");
+            Check(Order(open, new BarRepeat { Close = 1, Endings = 1 }, new BarRepeat { Endings = 2 }, plain) == "ABACD", "alternate endings");
+            Check(Order(open, new BarRepeat { Close = 1, Endings = 1 }, new BarRepeat { Close = 1, Endings = 2 }, new BarRepeat { Endings = 4 }) == "ABACAD", "three endings");
+            Check(Order(new BarRepeat { Close = 1 }, open, new BarRepeat { Close = 1 }) == "AABCBC", "two repeats in a row");
+
+            RawNote N(int s, int f, Tech t = Tech.None) => new(s, f) { Tech = t };
+            var first = N(3, 5); first.Hammer = true;
+            var second = N(3, 7); second.SlideNext = 2;
+            var third = N(3, 9);
+            var beats = new System.Collections.Generic.List<RawBeat>
+            {
+                new() { Tick = 960, Dur = 480, Measure = 1, Notes = new() { first } },
+                new() { Tick = 1440, Dur = 480, Measure = 1, Notes = new() { second } },
+                new() { Tick = 1920, Dur = 960, Measure = 1, Notes = new() { third } },
+            };
+            TrackBuilder.LinkPairs(beats);
+            Check(second.Tech.HasFlag(Tech.HammerOn) && !first.Tech.HasFlag(Tech.HammerOn), "hammer-on lands on the second note");
+            Check(second.SlideTo == 9 && third.Tech.HasFlag(Tech.Linked), "legato slide links the target");
+
+            var capo = new System.Collections.Generic.List<RawBeat> { new() { Tick = 960, Notes = new() { N(1, 0), N(2, 5) } } };
+            RsConverter.RelativeToCapo(capo, 2);
+            Check(capo[0].Notes[0].Fret == 0 && capo[0].Notes[1].Fret == 3, "capo: frets count from the capo");
+
+            var measures = new System.Collections.Generic.List<SMeasure> { new(1, 960, 3840, 4, 4) };
+            var raw = new System.Collections.Generic.List<RawBeat>
+            {
+                new() { Tick = 960, Dur = 960, Measure = 1, Notes = new() { N(1, 7, Tech.Harmonic | Tech.PalmMute) } },
+                new() { Tick = 1920, Dur = 960, Measure = 1, Notes = new() { N(1, 9, Tech.HammerOn) } },
+                new() { Tick = 2880, Dur = 960, Measure = 1, Notes = new() { N(1, 9, Tech.Ignore) } },
+            };
+            var song = new SSong { CentOffset = 25 };
+            song.Tracks.Add(TrackBuilder.BuildTrack("t", System.Linq.Enumerable.ToList(Chords.GuitarStd), measures, raw));
+            var path = "user://tech_test.rsong";
+            SongIO.Save(song, path);
+            var (back, _) = SongIO.LoadFile(path);
+            DirAccess.RemoveAbsolute(path);
+            var ev = back.Tracks[0].Events;
+            Check(ev[0].Notes[0].Tech == (Tech.Harmonic | Tech.PalmMute) && back.CentOffset == 25, "techniques survive saving");
+            Check(ev[0].Notes[0].Target == ev[0].Notes[0].Midi + 12, "7th fret harmonic sounds an octave up");
+            Check(ev[1].NoPick && !ev[0].NoPick, "hammer-on needs no pick");
+            Check(!ev[2].Scored && ev[1].Scored, "ignored notes are not scored");
+            double a440 = 440 * System.Math.Pow(2, 25 / 1200.0);
+            Check(System.Math.Abs(GameJudge.CentsVs(a440, 440, 0, 25)) < 0.01 && System.Math.Abs(GameJudge.CentsVs(440, 440, 0, 25)) < 0.01, "detuned recording accepted");
+        }
+
         public override void _Ready()
         {
             foreach (var a in OS.GetCmdlineUserArgs())
@@ -431,6 +512,8 @@ namespace GuitarProGamer
             EditorChecks();
             LibraryChecks();
             RocksmithChecks();
+            TechniqueChecks();
+            SongFolderChecks();
             TuningChecks();
             NavChecks();
             AttackChecks();

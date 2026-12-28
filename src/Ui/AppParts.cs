@@ -302,6 +302,15 @@ namespace GuitarProGamer
             SaveState();
         }
 
+        /// <summary>A file chosen or dropped by the player: it is copied into the songs folder and opened from there.</summary>
+        public void OpenExternal(string path)
+        {
+            try { path = SongFolder.Import(path); }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException) { GD.PushWarning($"Import: {e.Message}"); }    // still playable
+            LoadSongFile(path);
+            if (app.Lib.Visible) app.Lib.Refresh();
+        }
+
         public void OnFilesDropped(string[] files)
         {
             var ps = new List<string>();
@@ -309,7 +318,7 @@ namespace GuitarProGamer
             {
                 string ext = f.GetExtension().ToLowerInvariant();
                 if (ext == "psarc" || DirAccess.DirExistsAbsolute(f)) ps.Add(f);
-                else if (SongLoader.Supported.Contains(ext)) LoadSongFile(f);
+                else if (SongLoader.Supported.Contains(ext)) OpenExternal(f);
             }
             if (ps.Count > 0) { app.Dialogs.Conv.Open(); app.Dialogs.Conv.AddFiles(ps); }
         }
@@ -337,7 +346,7 @@ namespace GuitarProGamer
                 }
             if (Library.Count == 0)
             {
-                const string first = "res://canciones/01_oda_a_la_alegria.gp5";
+                string first = SongFolder.Example("01_oda_a_la_alegria.gp5");
                 if (Godot.FileAccess.FileExists(first)) LoadSongFile(first);
             }
             else ActivateSong(Math.Clamp(Cfg.GetI("song_index", 0), 0, Library.Count - 1));

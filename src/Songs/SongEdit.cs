@@ -34,6 +34,7 @@ namespace GuitarProGamer
         }
 
         // ---------------------------------------------------------------- notes
+        static void Reshift(SNote n) => n.Shift = n.Tech.HasFlag(Tech.Harmonic) ? Technique.HarmonicShift(n.Fret) : 0;
         static int Midi(STrack tr, int str, int fret) => tr.Tuning[Math.Clamp(str - 1, 0, tr.Tuning.Count - 1)] + fret;
 
         /// <summary>Adds the note or changes its fret. dur is only used when a new event is created.</summary>
@@ -44,7 +45,7 @@ namespace GuitarProGamer
             if (ev == null) { ev = new SEvent { Tick = tick, Dur = Math.Max(dur, 60) }; tr.Events.Add(ev); }
             var n = ev.Notes.FirstOrDefault(x => x.String == str);
             if (n == null) { n = new SNote(str, fret, Midi(tr, str, fret)); ev.Notes.Add(n); }
-            else { n.Fret = fret; n.Midi = Midi(tr, str, fret); n.Finger = 0; }
+            else { n.Fret = fret; n.Midi = Midi(tr, str, fret); n.Finger = 0; Reshift(n); }
             Touch(tr, ev);
         }
 
@@ -69,7 +70,7 @@ namespace GuitarProGamer
             ev.Notes.Remove(n);
             var dst = EventAt(tr, newTick);
             if (dst == null) { dst = new SEvent { Tick = newTick, Dur = ev.Dur, Stroke = "", StrokeAuto = true }; tr.Events.Add(dst); }
-            n.String = newStr; n.Midi = Midi(tr, newStr, n.Fret); n.Finger = 0;
+            n.String = newStr; n.Midi = Midi(tr, newStr, n.Fret); n.Finger = 0; Reshift(n);
             dst.Notes.Add(n);
             Touch(tr, ev); Touch(tr, dst);
             return true;
@@ -247,7 +248,7 @@ namespace GuitarProGamer
             string path = song.Path;
             if (path.GetExtension().ToLowerInvariant() != "rsong" || path.StartsWith("res://"))
             {
-                string bas = SongCatalog.ConvDir();
+                string bas = SongFolder.Dir();
                 string name = Slug(song.Artist != "" ? $"{song.Artist} {song.Title}" : song.Title) + "_edit";
                 string dir = bas.PathJoin(name);
                 for (int k = 2; DirAccess.DirExistsAbsolute(dir); k++) dir = bas.PathJoin($"{name}{k}");

@@ -52,7 +52,6 @@ namespace GuitarProGamer
             UiLayer.AddChild(UiRoot);
             Menu = new MenuView(this) { Theme = Theme }; Menu.Action += MenuAction; UiRoot.AddChild(Menu);
             Lib = new LibraryView(this) { Theme = Theme, Visible = false };
-            Lib.ExtraPaths = () => Songs.Library.Select(e => e.Path);
             Lib.BackPressed += () => ShowScreen("menu");
             Lib.OpenConverter += () => Dialogs.Conv.Open();
             Lib.ManageLibrary += () => Dialogs.Manager.Open();
@@ -87,6 +86,7 @@ namespace GuitarProGamer
             bool auto = OS.GetEnvironment("GPG_TEST") != "" || OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--shot=") || a.StartsWith("--sim"));
             _keepWindowMode = !auto;
             if (!auto) ApplyFullscreen(Cfg.GetB("fullscreen", true));
+            SongFolder.InstallExamples();
             Songs.RestoreLibrary();
             Game.ApplyOpts(); Game.UpdateHud();
             Audio.WarnAudio = I18n.T("Starting audio…"); Audio.UpdateWarn();
@@ -135,7 +135,7 @@ namespace GuitarProGamer
             switch (act)
             {
                 case "continue": ShowScreen("game"); Game.TogglePlay(); break;
-                case "lesson": PlayFromLibrary("res://canciones/00_cuerdas_al_aire.gp5", 1); break;
+                case "lesson": PlayFromLibrary(SongFolder.Example("00_cuerdas_al_aire.gp5"), 1); break;
                 case "library": ShowScreen("lib"); break;
                 case "tuner": Dialogs.Tuner.OpenTuner(); break;
                 case "trainer": Dialogs.Trainer.Open(); break;

@@ -20,8 +20,10 @@ namespace GuitarProGamer
         readonly List<double> _newAttacks = new();
         long _scannedFrames;
         WaitJob waitJob;
-        class WaitJob { public int Idx; public double Onset; public bool Single; public List<SNote> Notes; public BendListen Listen; }
-        class Onset { public int Idx; public double Dt, Eval; public bool Sent, Waiting; public BendListen Listen = new(); }
+        // Soft: a note that needs no pick (hammer-on, slide target…), judged by pitch alone.
+        class WaitJob { public int Idx; public double Onset; public bool Single, Soft; public List<SNote> Notes; public BendListen Listen; }
+        class Onset { public int Idx; public double Dt, Eval, Until; public bool Sent, Waiting, Soft; public BendListen Listen = new(); }
+        double softRetry;
         readonly List<Onset> onsets = new();
         readonly HashSet<int> claimed = new();
         int missPtr;
@@ -92,8 +94,14 @@ namespace GuitarProGamer
         }
 
         /// <summary>Cents off the target (any neighbouring octave). With a bend the target is the bent pitch.</summary>
-        internal static double CentsVs(double f, double target, double bend = 0)
+        internal static double CentsVs(double f, double target, double bend = 0, double detune = 0)
         {
+            if (detune != 0)
+            {
+                // the guitar may be tuned to the recording or to A = 440: take whichever is closer
+                double standard = CentsVs(f, target, bend), tuned = CentsVs(f, target * Math.Pow(2.0, detune / 1200.0), bend);
+                return Math.Abs(tuned) < Math.Abs(standard) ? tuned : standard;
+            }
             double best = 1e9;
             target *= Math.Pow(2.0, bend / 12.0);
             foreach (int k in new[] { -1, 0, 1 })
@@ -104,6 +112,8 @@ namespace GuitarProGamer
             return best;
         }
 
+        double Detune => app.Song?.CentOffset ?? 0;
+
         void SubmitListen(string id, List<SNote> notes)
         {
             double rate = Eng.MixRate();
@@ -113,8 +123,8 @@ namespace GuitarProGamer
                 Ana.Submit(new AnalysisJob
                 {
                     Id = id, Kind = "chord", X = Eng.Snapshot("in", 8192), Fs = rate, Gate = GateAn(),
-                    Freqs = notes.Select(n => Chords.MidiFreq(n.Midi) * Math.Pow(2.0, n.Bend / 12.0)).ToList(),
-                    Midis = notes.Select(n => n.Midi + (int)Math.Round(n.Bend)).ToList(), Unplayed = UnplayedFor(notes)
+                    Freqs = notes.Select(n => Chords.MidiFreq(n.Target) * Math.Pow(2.0, n.Bend / 12.0)).ToList(),
+                    Midis = notes.Select(n => n.Target + (int)Math.Round(n.Bend)).ToList(), Unplayed = UnplayedFor(notes)
                 });
         }
 
@@ -189,7 +199,7 @@ namespace GuitarProGamer
                 var r = Ana.Take(j.Id);
                 if (r == null) { allDone = false; continue; }
                 j.Done = true;
-                if (j.Single) j.Ok = r.F > 0.0 && Math.Abs(CentsVs(r.F, Chords.MidiFreq(j.Notes[0].Midi), j.Notes[0].Bend)) <= Math.Min(35.0, BendListen.Tolerance(j.Notes[0].Bend));
+                if (j.Single) j.Ok = r.F > 0.0 && Math.Abs(CentsVs(r.F, Chords.MidiFreq(j.Notes[0].Target), j.Notes[0].Bend, Detune)) <= Math.Min(35.0, BendListen.Tolerance(j.Notes[0].Bend));
                 else j.Ok = r.Ok && r.Extras.Count == 0;
             }
             if (allDone || now - freeT0 > 1.5)
@@ -211,7 +221,7 @@ namespace GuitarProGamer
             app.Game.CelebrateChord(idx);
             app.Game.Flash();
             var pl = ev.Playable();
-            string shownName = ev.Chord != "" && pl.Count > 1 ? ev.Chord : (pl.Count == 1 ? Chords.NoteName(pl[0].Midi) : "");
+            string shownName = ev.Chord != "" && pl.Count > 1 ? ev.Chord : (pl.Count == 1 ? Chords.NoteName(pl[0].Target) : "");
             string banner = I18n.T("Correct!");
             if (shownName != "") banner = I18n.F(pl.Count > 1 ? "Chord %s correct!" : "Note %s correct!", shownName);
             Sess.BannerText = banner; Sess.BannerUntil = t + 1.4;
@@ -268,12 +278,21 @@ namespace GuitarProGamer
             var notes = ev.Playable();
             if (waitJob == null)
             {
+                // no pick to wait for: keep listening until the pitch shows up
+                if (ev.NoPick && now - Player.ArmedTime > .12 && now - softRetry > .08 && !(lastOnset > 0 && now - lastOnset < .25))
+                {
+                    softRetry = now;
+                    SubmitListen("wait", notes);
+                    waitJob = new WaitJob { Idx = Player.Ei, Onset = Player.ArmedTime + Comp(), Single = notes.Count == 1, Soft = true, Notes = notes,
+                        Listen = new BendListen { Detune = Detune, Until = BendListen.Bends(notes) ? now + BendWindow : 0 } };
+                    return;
+                }
                 double settle = notes.Count > 1 ? 0.2 : 0.1;
                 if (lastOnset > 0 && lastOnset - Comp() >= Player.ArmedTime - SongPlayer.LearnWindow && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
                 {
                     SubmitListen("wait", notes);
                     waitJob = new WaitJob { Idx = Player.Ei, Onset = lastOnset, Single = notes.Count == 1, Notes = notes,
-                        Listen = new BendListen { Until = BendListen.Bends(notes) ? lastOnset + BendWindow : 0 } };
+                        Listen = new BendListen { Detune = Detune, Until = BendListen.Bends(notes) ? lastOnset + BendWindow : 0 } };
                 }
                 return;
             }
@@ -295,18 +314,18 @@ namespace GuitarProGamer
                     if (grade == "") grade = "ok";
                 }
                 Sess.BannerUntil = 0;
-                double offsetMs = (job.Onset - Comp() - Player.ArmedTime) * 1000;
+                double? offsetMs = job.Soft ? null : (job.Onset - Comp() - Player.ArmedTime) * 1000;
                 Score(job.Idx, grade, offsetMs, cents, extras);
                 Player.Release();
                 if (lastOnset == job.Onset) lastOnset = 0.0;
             }
-            else
+            else if (!job.Soft)
             {
                 waitRejected = job.Onset;
                 Sess.Retried.Add(job.Idx);
                 double heard = job.Listen.Hz;
                 Sess.BannerText = !job.Single ? I18n.T("Check the open strings") :
-                    heard > 0 ? I18n.F("Heard %s · try %s", Chords.MidiName((int)Math.Round(69 + 12 * Math.Log2(heard / 440))), Chords.MidiName(notes[0].Midi)) :
+                    heard > 0 ? I18n.F("Heard %s · try %s", Chords.MidiName((int)Math.Round(69 + 12 * Math.Log2(heard / 440))), Chords.MidiName(notes[0].Target)) :
                     I18n.T("Play one string clearly");
                 Sess.BannerUntil = now + 2.0;
                 if (cents != null && Math.Abs(cents.Value) <= 100.0)
@@ -360,7 +379,7 @@ namespace GuitarProGamer
                     int a = SongPlayer.BisectLeft(ets, r_ - winT), b = SongPlayer.BisectLeft(ets, r_ + winT + 1.0);
                     for (int idx = a; idx < b; idx++)
                     {
-                        if (ets[idx] < startTick || claimed.Contains(idx) || Sess.Results.ContainsKey(idx) || tr.Events[idx].Playable().Count == 0) continue;
+                        if (ets[idx] < startTick || claimed.Contains(idx) || Sess.Results.ContainsKey(idx) || !tr.Events[idx].Scored) continue;
                         if (Player.HasLoop && !(Player.Loop.a <= ets[idx] && ets[idx] < Player.Loop.b)) continue;
                         double d = r_ - ets[idx];
                         if (best == null || Math.Abs(d) < Math.Abs(best.Value.d)) best = (idx, d);
@@ -372,10 +391,22 @@ namespace GuitarProGamer
                     claimed.Add(bi);
                     var played = tr.Events[bi].Playable();
                     foreach (var earlier in onsets) earlier.Listen.Until = Math.Min(earlier.Listen.Until, tf);    // a new pluck ends the bend
-                    var onset = new Onset { Idx = bi, Dt = best.Value.d / tps * 1000.0, Eval = tf + (played.Count > 1 ? 0.18 : 0.10) };
+                    var onset = new Onset { Idx = bi, Dt = best.Value.d / tps * 1000.0, Eval = tf + (played.Count > 1 ? 0.18 : 0.10), Listen = new BendListen { Detune = Detune } };
                     if (BendListen.Bends(played)) onset.Listen.Until = tf + Math.Clamp(tr.Events[bi].Dur / tps, 0.35, BendWindow);
                     onsets.Add(onset);
                 }
+            }
+            // notes that need no pick: listened to around their time, unless an attack already claimed them
+            double heard = TickAt(now - Comp());
+            for (int i = SongPlayer.BisectLeft(ets, heard - .5 * tps); i < ets.Length && ets[i] + .12 * tps <= heard; i++)
+            {
+                var ev = tr.Events[i];
+                if (ets[i] < startTick || !ev.NoPick || !ev.Scored || claimed.Contains(i) || Sess.Results.ContainsKey(i)) continue;
+                if (Player.HasLoop && !(Player.Loop.a <= ets[i] && ets[i] < Player.Loop.b)) continue;
+                claimed.Add(i);
+                var soft = new Onset { Idx = i, Soft = true, Eval = now, Until = now + Math.Clamp(ev.Dur / tps, 0.2, 0.6), Listen = new BendListen { Detune = Detune } };
+                if (BendListen.Bends(ev.Playable())) soft.Listen.Until = now + Math.Clamp(ev.Dur / tps, 0.35, BendWindow);
+                onsets.Add(soft);
             }
             foreach (var o in onsets.ToList())
             {
@@ -389,6 +420,7 @@ namespace GuitarProGamer
                 var r = Ana.Take(id);
                 if (r == null) continue;
                 if (!o.Listen.Feed(r, notes, now)) { SubmitListen(id, notes); continue; }    // still bending
+                if (o.Soft && !o.Listen.Ok && now < o.Until) { SubmitListen(id, notes); continue; }
                 onsets.Remove(o);
                 double? cents = o.Listen.Cents;
                 string ptier = "";
@@ -399,13 +431,15 @@ namespace GuitarProGamer
                 }
                 else if (o.Listen.Ok) ptier = "perfect";
                 if (bends && !o.Listen.Ok) BendReminder(notes);
-                Score(o.Idx, GameSession.Worst(GameSession.TierTiming(o.Dt), ptier), o.Dt, cents, o.Listen.Extras);
+                if (o.Soft) Score(o.Idx, ptier != "" ? ptier : o.Listen.Ok ? "ok" : "miss", null, cents, o.Listen.Extras);
+                else Score(o.Idx, GameSession.Worst(GameSession.TierTiming(o.Dt), ptier), o.Dt, cents, o.Listen.Extras);
             }
             double lim = TickAt(now) - winT;
             while (missPtr < tr.Events.Count && tr.Events[missPtr].Tick < lim)
             {
                 int i2 = missPtr++;
-                if (!Sess.Results.ContainsKey(i2) && !claimed.Contains(i2) && tr.Events[i2].Playable().Count > 0) Score(i2, "miss");
+                // notes without a pick are graded by the listening above, which runs a little later
+                if (!Sess.Results.ContainsKey(i2) && !claimed.Contains(i2) && tr.Events[i2].Scored && !tr.Events[i2].NoPick) Score(i2, "miss");
             }
         }
 
@@ -420,7 +454,7 @@ namespace GuitarProGamer
             for (int i = 0; i < tr.Events.Count; i++)
             {
                 var e = tr.Events[i];
-                if (e.Tick >= lo && e.Tick < hi && e.Playable().Count > 0) idxs.Add(i);
+                if (e.Tick >= lo && e.Tick < hi && e.Scored) idxs.Add(i);
             }
             if (app.Mode != 0 && idxs.Count > 0)
             {

@@ -186,7 +186,7 @@ namespace GuitarProGamer
                 int nextTick = boundary;
                 for (int i = Ei + 1; i < Track.Events.Count && Track.Events[i].Tick < boundary; i++)
                 {
-                    if (!Track.Events[i].Notes.Any(n => n.Playable)) continue;
+                    if (!Track.Events[i].Scored) continue;
                     nextTick = Track.Events[i].Tick;
                     break;
                 }
@@ -285,7 +285,7 @@ namespace GuitarProGamer
             while (Ei < Track.Events.Count && Track.Events[Ei].Tick < newPos)
             {
                 var ev = Track.Events[Ei];
-                if (WaitMode && ev.Playable().Count > 0)
+                if (WaitMode && ev.Scored)
                 {
                     ArmedTime = t / 1e6 - (newPos - ev.Tick) / tps;
                     Pos = newPos;

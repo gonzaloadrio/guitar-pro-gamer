@@ -75,7 +75,7 @@ namespace GuitarProGamer
             public List<List<RawBeat>> Measures = new();
         }
 
-        sealed class Header { public int Number, Num = 4, Den = 4, Start, Length; public string Marker = ""; }
+        sealed class Header { public int Number, Num = 4, Den = 4, Start, Length; public string Marker = ""; public BarRepeat Repeat; }
 
         R r;
         int[] ver = { 3, 0, 0 };
@@ -83,7 +83,7 @@ namespace GuitarProGamer
         bool v510;
         readonly List<TrackDef> trackDefs = new();
         readonly List<Header> headers = new();
-        readonly List<(int tick, double bpm)> tempoChanges = new();
+        List<(int tick, double bpm)> tempoChanges = new();
         readonly Dictionary<string, int> lastFret = new();
 
         public static (SSong song, string error) Parse(string path)
@@ -156,12 +156,16 @@ namespace GuitarProGamer
             ReadMeasures();
             if (r.Err != "") return (null, I18n.F("Error reading the file: %s (position %d).", r.Err, r.P));
             var measures = headers.Select(h => new SMeasure(h.Number, h.Start, h.Length, h.Num, h.Den, h.Marker)).ToList();
-            foreach (var td in trackDefs)
+            var played = trackDefs.Where(t => !t.Perc).ToList();
+            var all = played.Select(t => t.Measures.SelectMany(m => m).ToList()).ToList();
+            foreach (var beats in all) TrackBuilder.LinkPairs(beats);
+            List<List<RawBeat>> unrolled;
+            (measures, unrolled, tempoChanges) = Repeats.Unroll(measures, all, tempoChanges, headers.Select(h => h.Repeat).ToList());
+            for (int ti = 0; ti < played.Count; ti++)
             {
-                if (td.Perc) continue;
+                var td = played[ti];
                 var orig = td.Strings.Select(t => t + td.Offset).ToList();
-                var beats = td.Measures.SelectMany(m => m).ToList();
-                var track = TrackBuilder.BuildTrack(td.Name, orig, measures, beats, td.Offset);
+                var track = TrackBuilder.BuildTrack(td.Name, orig, measures, unrolled[ti], td.Offset);
                 if (track != null) song.Tracks.Add(track);
             }
             var uniq = new Dictionary<string, (int, double)>();
@@ -215,19 +219,30 @@ namespace GuitarProGamer
                 var h = new Header { Number = number };
                 h.Num = (flags & 1) != 0 ? r.I8() : (prev?.Num ?? 4);
                 h.Den = (flags & 2) != 0 ? r.I8() : (prev?.Den ?? 4);
-                if ((flags & 8) != 0) r.I8();
+                h.Repeat.Open = (flags & 4) != 0;
+                if ((flags & 8) != 0) h.Repeat.Close = Math.Max(0, r.I8() - (major == 5 ? 1 : 0));
                 if (major == 5)
                 {
                     if ((flags & 32) != 0) { h.Marker = r.IntByteSizeString(); r.Skip(4); }
                     if ((flags & 64) != 0) { r.I8(); r.I8(); }
-                    if ((flags & 16) != 0) r.U8();
+                    if ((flags & 16) != 0) h.Repeat.Endings = r.U8();
                     if ((flags & 3) != 0) r.Skip(4);
                     if ((flags & 16) == 0) r.Skip(1);
                     r.U8();
                 }
                 else
                 {
-                    if ((flags & 16) != 0) r.U8();
+                    if ((flags & 16) != 0)
+                    {
+                        // an ending number: every pass up to it not already taken by an earlier ending
+                        int number_ = r.U8(), taken = 0;
+                        for (int k = headers.Count - 1; k >= 0; k--)
+                        {
+                            taken |= headers[k].Repeat.Endings;
+                            if (headers[k].Repeat.Open) break;
+                        }
+                        h.Repeat.Endings = ((1 << Math.Clamp(number_, 0, 8)) - 1) & ~taken;
+                    }
                     if ((flags & 32) != 0) { h.Marker = r.IntByteSizeString(); r.Skip(4); }
                     if ((flags & 64) != 0) { r.I8(); r.I8(); }
                 }
@@ -291,6 +306,7 @@ namespace GuitarProGamer
                     var td = trackDefs[ti];
                     int nvoices = major == 5 ? 2 : 1;
                     var voice1 = new List<RawBeat>();
+                    var voice2 = new List<RawBeat>();
                     for (int vi = 0; vi < nvoices; vi++)
                     {
                         int start = h.Start;
@@ -299,12 +315,12 @@ namespace GuitarProGamer
                         for (int b = 0; b < nb; b++)
                         {
                             var (beat, time) = ReadBeat(td, ti, vi, start, h.Number);
-                            if (vi == 0 && beat != null) voice1.Add(beat);
+                            if (beat != null) (vi == 0 ? voice1 : voice2).Add(beat);
                             start += time;
                             if (r.Err != "") return;
                         }
                     }
-                    td.Measures.Add(voice1);
+                    td.Measures.Add(TrackBuilder.MergeVoices(voice1, voice2));
                     if (major == 5) r.U8(0);
                 }
             }
@@ -343,7 +359,8 @@ namespace GuitarProGamer
             string chordName = "", text = "", stroke = "";
             if ((flags & 2) != 0) chordName = ReadChord(td.Strings.Count);
             if ((flags & 4) != 0) text = r.IntByteSizeString();
-            if ((flags & 8) != 0) stroke = ReadBeatEffects();
+            Tech beatTech = Tech.None;
+            if ((flags & 8) != 0) stroke = ReadBeatEffects(out beatTech);
             if ((flags & 16) != 0)
             {
                 int tempo = ReadMixTableChange();
@@ -351,7 +368,7 @@ namespace GuitarProGamer
             }
             int dur = DurationTime(value, dotted, enters, times);
             int stringFlags = r.U8();
-            var notes = new List<(int s, int fret, string kind, int ntype, double bend)>();
+            var notes = new List<(RawNote note, int ntype)>();
             for (int sn = 1; sn <= td.Strings.Count; sn++)
             {
                 if ((stringFlags & (1 << (7 - sn))) != 0)
@@ -369,7 +386,8 @@ namespace GuitarProGamer
             RawBeat beat = null;
             if (status == 1 && notes.Count > 0)
             {
-                var real = notes.Where(n => n.ntype != 0).Select(n => new RawNote(n.s, n.fret, n.kind) { Bend = n.bend }).ToList();
+                var real = notes.Where(n => n.ntype != 0).Select(n => n.note).ToList();
+                foreach (var n in real) n.Tech |= beatTech;
                 if (real.Count > 0)
                 {
                     if (chordName != "") text = chordName;
@@ -420,19 +438,26 @@ namespace GuitarProGamer
             return name;
         }
 
-        string ReadBeatEffects()
+        static Tech SlapTech(int kind) => kind switch { 1 => Tech.Tap, 2 => Tech.Slap, 3 => Tech.Pop, _ => Tech.None };
+
+        string ReadBeatEffects(out Tech tech)
         {
             string stroke = "";
+            tech = Tech.None;
             if (major == 3)
             {
                 int f1 = r.U8();
-                if ((f1 & 32) != 0) { r.U8(); r.I32(); }
+                if ((f1 & 3) != 0) tech |= Tech.Vibrato;
+                if ((f1 & 4) != 0) tech |= Tech.Harmonic;
+                if ((f1 & 8) != 0) tech |= Tech.PinchHarmonic;
+                if ((f1 & 32) != 0) { tech |= SlapTech(r.U8()); r.I32(); }
                 if ((f1 & 64) != 0) stroke = ReadStroke();
             }
             else
             {
                 int f1 = r.I8(), f2 = r.I8();
-                if ((f1 & 32) != 0) r.I8();
+                if ((f1 & 3) != 0) tech |= Tech.Vibrato;
+                if ((f1 & 32) != 0) tech |= SlapTech(r.I8());
                 if ((f2 & 4) != 0) ReadBend();
                 if ((f1 & 64) != 0) stroke = ReadStroke();
                 if ((f2 & 2) != 0) r.I8();
@@ -449,11 +474,15 @@ namespace GuitarProGamer
         }
 
         /// <summary>Highest point of the bend in semitones (the file counts 50 per semitone).</summary>
-        double ReadBend()
+        double ReadBend() => ReadBend(out _);
+
+        double ReadBend(out Tech shape)
         {
             r.I8(); r.I32();
             int pc = r.I32(), top = 0;
-            for (int i = 0; i < Math.Clamp(pc, 0, 200); i++) { r.I32(); top = Math.Max(top, r.I32()); r.Bool(); }
+            var points = new List<(double time, double step)>();
+            for (int i = 0; i < Math.Clamp(pc, 0, 200); i++) { int at = r.I32(), value = r.I32(); r.Bool(); top = Math.Max(top, value); points.Add((at, value / 50.0)); }
+            shape = Bends.Shape(0, top / 50.0, points);
             return Math.Min(top / 50.0, 6.0);
         }
 
@@ -489,7 +518,7 @@ namespace GuitarProGamer
             return Math.Max(tempo, 0);
         }
 
-        (int s, int fret, string kind, int ntype, double bend)? ReadNote(int ti, int vi, int stringNo)
+        (RawNote note, int ntype)? ReadNote(int ti, int vi, int stringNo)
         {
             int flags = r.U8();
             int ntype = 1;
@@ -506,39 +535,64 @@ namespace GuitarProGamer
                 fret = major == 5 ? (value >= 0 && value < 100 ? value : 0) : Math.Clamp(value, 0, 99);
                 lastFret[key] = fret;
             }
-            if ((flags & 128) != 0) { r.I8(); r.I8(); }
+            int finger = -1;
+            if ((flags & 128) != 0) { finger = r.I8(); r.I8(); }
             if (major == 5)
             {
                 if ((flags & 1) != 0) r.Skip(8);
                 r.U8();
             }
-            double bend = (flags & 8) != 0 ? ReadNoteEffects() : 0;
             string kind = ntype == 2 ? NoteKind.Tie : ntype == 3 ? NoteKind.Dead : NoteKind.Normal;
-            return (stringNo, fret, kind, ntype, bend);
+            var note = new RawNote(stringNo, fret, kind) { Finger = finger };
+            if ((flags & 64) != 0 || major == 5 && (flags & 2) != 0) note.Tech |= Tech.Accent;
+            if ((flags & 8) != 0) ReadNoteEffects(note);
+            return (note, ntype);
         }
 
-        double ReadNoteEffects()
+        void Grace(RawNote note, int fret) { note.Tech |= Tech.Grace; note.GraceFret = Math.Max(fret, 0); }
+
+        void ReadNoteEffects(RawNote note)
         {
-            double bend = 0;
+            Tech shape = Tech.None;
             if (major == 3)
             {
                 int f = r.U8();
-                if ((f & 1) != 0) bend = ReadBend();
-                if ((f & 16) != 0) { r.I8(); r.U8(); r.U8(); r.I8(); }
-                return bend;
+                if ((f & 1) != 0) { note.Bend = ReadBend(out shape); note.Tech |= shape; }
+                if ((f & 2) != 0) note.Hammer = true;
+                if ((f & 4) != 0) note.SlideNext = 1;
+                if ((f & 16) != 0) { Grace(note, r.I8()); r.U8(); r.U8(); r.I8(); }
+                return;
             }
             int f1 = r.I8(), f2 = r.I8();
-            if ((f1 & 1) != 0) bend = ReadBend();
+            if ((f1 & 1) != 0) { note.Bend = ReadBend(out shape); note.Tech |= shape; }
+            if ((f1 & 2) != 0) note.Hammer = true;
             if ((f1 & 16) != 0)
             {
-                if (major == 5) r.Skip(5);
-                else { r.I8(); r.U8(); r.U8(); r.I8(); }
+                Grace(note, r.I8());
+                if (major == 5) r.Skip(4);
+                else { r.U8(); r.U8(); r.I8(); }
             }
-            if ((f2 & 4) != 0) r.I8();
-            if ((f2 & 8) != 0) r.U8();
+            if ((f2 & 2) != 0) note.Tech |= Tech.PalmMute;
+            if ((f2 & 4) != 0) { r.I8(); note.Tech |= Tech.Tremolo; }
+            if ((f2 & 8) != 0)
+            {
+                if (major == 5)
+                {
+                    int s = r.U8();
+                    if ((s & 3) != 0) note.SlideNext = (s & 2) != 0 ? 2 : 1;
+                    else if ((s & 12) != 0) { note.Tech |= Tech.SlideOut; note.SlideTo = (s & 4) != 0 ? Math.Max(0, note.Fret - 4) : note.Fret + 4; }
+                }
+                else
+                {
+                    int s = r.I8();
+                    if (s is 1 or 2) note.SlideNext = s;
+                    else if (s is 3 or 4) { note.Tech |= Tech.SlideOut; note.SlideTo = s == 3 ? Math.Max(0, note.Fret - 4) : note.Fret + 4; }
+                }
+            }
             if ((f2 & 16) != 0)
             {
                 int ht = r.I8();
+                note.Tech |= ht == 1 ? Tech.Harmonic : Tech.PinchHarmonic;
                 if (major == 5)
                 {
                     if (ht == 2) { r.U8(); r.I8(); r.U8(); }
@@ -546,7 +600,7 @@ namespace GuitarProGamer
                 }
             }
             if ((f2 & 32) != 0) { r.I8(); r.I8(); }
-            return bend;
+            if ((f2 & 64) != 0) note.Tech |= Tech.Vibrato;
         }
     }
 }

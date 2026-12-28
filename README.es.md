@@ -5,7 +5,7 @@ Port a C# / Godot 4.7 (.NET) de [`guitar-pro-gamer`](../../guitar-pro-gamer), co
 Ampli de guitarra + visor + juego para aprender canciones de Guitar Pro con tu guitarra de verdad (enchufada a la interfaz de audio):
 las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, la app escucha tu guitarra (detección de nota / acorde) y te puntúa.
 
-* Formatos: `.gp3 .gp4 .gp5 .gpx .gp` (también arrastrando el archivo) y canciones convertidas (`.rsong`). La biblioteca también busca paquetes de Rocksmith (`.psarc`) en la carpeta `dlc` de Steam en Linux y en las carpetas añadidas. En **Filtros** puedes elegir **Jugables** o **Sin convertir**. El conversor lee los arreglos de guitarra o bajo en XML o, si no los hay, en el formato compilado SNG de los paquetes oficiales. No admite paquetes que agrupan varias canciones (como `songs.psarc`).
+* Formatos: `.gp3 .gp4 .gp5 .gpx .gp` (también arrastrando el archivo) y canciones convertidas (`.rsong`). Todas tus canciones están en una sola carpeta, `GuitarProGamer/songs` dentro de tu carpeta de música (se cambia en **Gestionar**): ahí se copian los ejemplos que trae la aplicación, las conversiones y cualquier archivo o carpeta que añadas o arrastres. La biblioteca también muestra los paquetes de Rocksmith (`.psarc`) que haya ahí y en la carpeta `dlc` de Steam en Linux. En **Filtros** puedes elegir **Jugables** o **Sin convertir**. El conversor lee los arreglos de guitarra o bajo en XML o, si no los hay, en el formato compilado SNG de los paquetes oficiales. No admite paquetes que agrupan varias canciones (como `songs.psarc`).
 * Modos: *Escuchar y mirar*, *Aprender* (espera a que toques) y *Reto* (puntúa tiempo y afinación, estrellas, XP y niveles).
 * Ampli con presets, afinador guiado, entrenador de cambios de acordes, espectrograma, repetición de compases, velocidad y audio de fondo en canciones convertidas.
 * Idiomas: inglés y español (en Ajustes).
@@ -77,6 +77,8 @@ Prueba automatizada del recorrido de práctica con datos temporales en Linux.
 
 ```bash
 XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --path . -- --library-test
+# Cola de 10.001 archivos, cancelación, 2.000 conversiones sintéticas y filtros
+XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 120 --path . -- --converter-test
 XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --path . -- --practice-test
 XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 100 --path . -- --timing-test
 XDG_DATA_HOME="$(mktemp -d)" GPG_TEST=1 godot-mono --headless --max-fps 100 --path . -- --repeat-test

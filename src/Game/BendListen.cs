@@ -8,6 +8,7 @@ namespace GuitarProGamer
     internal sealed class BendListen
     {
         public double Until;                 // seconds; 0 for notes without a bend
+        public double Detune;                // cents the recording is off A = 440
         public double? Cents;                // single notes: distance to the (bent) target of the best reading
         public double Hz;                    // last pitch heard
         public bool Ok;
@@ -27,7 +28,7 @@ namespace GuitarProGamer
                 if (r.F > 0.0)
                 {
                     Hz = r.F;
-                    double c = GameJudge.CentsVs(r.F, Chords.MidiFreq(notes[0].Midi), notes[0].Bend);
+                    double c = GameJudge.CentsVs(r.F, Chords.MidiFreq(notes[0].Target), notes[0].Bend, Detune);
                     if (Cents == null || Math.Abs(c) < Math.Abs(Cents.Value)) Cents = c;
                     Ok = Math.Abs(Cents.Value) <= Tolerance(notes[0].Bend);
                 }

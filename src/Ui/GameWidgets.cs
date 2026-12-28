@@ -240,10 +240,16 @@ namespace GuitarProGamer
             {
                 var n = notes[0];
                 var color = Chords.StringColors[Cfg.GetS("colors", "a")].GetValueOrDefault(n.String, UiSkin.Cyan);
-                LabelAt(Chords.MidiName(n.Midi), 74, 48, color);
+                LabelAt(Chords.MidiName(n.Target), 74, 48, color);
                 LabelAt(I18n.F("String %d", n.String), 108, 23, Colors.White);
                 LabelAt((n.Fret == 0 ? I18n.T("Open string") : I18n.F("Fret %d", n.Fret)) + (n.Bend > 0 ? "  " + Highway3D.BendLabel(n.Bend) : ""), 139, 23, Colors.White);
                 h = 126;
+            }
+            string how = Technique.Describe(notes);
+            if (how != "")
+            {
+                DrawMultilineString(UiSkin.MainFont, new Vector2(0, h + 36), how, HorizontalAlignment.Left, Size.X, 15, 2, UiSkin.Cyan);
+                h += 40;
             }
             if (next == null) return;
             float y = h + 45;

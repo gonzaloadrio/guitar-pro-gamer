@@ -191,16 +191,13 @@ namespace GuitarProGamer
     /// with their data for the search box. Keeps a cache in user://catalogo.json to open fast.</summary>
     public static class SongCatalog
     {
-        public const string ExamplesDir = "res://canciones";
         static readonly string[] GpExt = { "gp3", "gp4", "gp5", "gpx", "gp" };
         const string Cache = "user://catalogo.json";
-
-        public static string ConvDir() => Cfg.GetS("conv_dir", ProjectSettings.GlobalizePath("user://convertidas"));
 
         /// <summary>Progress key of a song (converted songs are all named “cancion.rsong”; they are told apart by their folder).</summary>
         public static string KeyFor(string path)
         {
-            if (path.GetExtension().ToLowerInvariant() == "rsong") return path.GetBaseDir().GetFile() + ".rsong";
+            if (path.GetFile() == "cancion.rsong") return path.GetBaseDir().GetFile() + ".rsong";
             return path.GetFile();
         }
 
@@ -272,46 +269,21 @@ namespace GuitarProGamer
 
         static string NormName(string path) => path.GetFile().GetBaseName().Replace("_", " ").Replace("-", " ");
 
-        public static Task<List<CatalogEntry>> ScanAsync(IEnumerable<string> extraPaths = null)
+        public static Task<List<CatalogEntry>> ScanAsync()
         {
             // Snapshot mutable application state before touching the filesystem on a worker.
-            string bas = ConvDir();
-            var dirs = Cfg.GetStrList("song_dirs");
+            string dir = SongFolder.Dir();
             var hidden = Cfg.GetStrList("hidden_songs").ToHashSet();
-            var extra = extraPaths?.ToArray();
             var best = ProgressBySong();
-            List<CatalogEntry> Read() => ScanFiles(bas, dirs, hidden, extra, best);
-            if (dirs.Count == 0 && !DirAccess.DirExistsAbsolute(bas) &&
-                (extra == null || extra.All(p => p.StartsWith("res://"))))
-                return Task.FromResult(Read());
-            return Task.Run(Read);
+            return Task.Run(() => ScanFiles(dir, hidden, best));
         }
 
-        static List<CatalogEntry> ScanFiles(string bas, List<string> dirs, HashSet<string> seen,
-            string[] extraPaths, Dictionary<string, BestInfo> best)
+        static List<CatalogEntry> ScanFiles(string dir, HashSet<string> seen, Dictionary<string, BestInfo> best)
         {
             var cache = ReadCache();
             var o = new List<CatalogEntry>();
-            foreach (var f in DirAccess.GetFilesAt(ExamplesDir))
-                if (GpExt.Contains(f.GetExtension().ToLowerInvariant())) Add(o, seen, cache, ExamplesDir.PathJoin(f), "example");
-            if (DirAccess.DirExistsAbsolute(bas))
-                foreach (var d in DirAccess.GetDirectoriesAt(bas))
-                {
-                    string rs = bas.PathJoin(d).PathJoin("cancion.rsong");
-                    if (Godot.FileAccess.FileExists(rs)) Add(o, seen, cache, rs, "converted");
-                }
-            foreach (var dd in dirs)
-                if (DirAccess.DirExistsAbsolute(dd))
-                    foreach (var f in DirAccess.GetFilesAt(dd))
-                    {
-                        string ext = f.GetExtension().ToLowerInvariant();
-                        if (GpExt.Contains(ext)) Add(o, seen, cache, dd.PathJoin(f), "gp");
-                        else if (ext == "rsong") Add(o, seen, cache, dd.PathJoin(f), "converted");
-                    }
-            if (extraPaths != null)
-                foreach (var p in extraPaths)
-                    if (Godot.FileAccess.FileExists(p))
-                        Add(o, seen, cache, p, p.GetExtension().ToLowerInvariant() == "rsong" ? "converted" : "gp");
+            foreach (var f in SongFolder.Files(dir))
+                Add(o, seen, cache, f, f.GetExtension().ToLowerInvariant() == "rsong" ? "converted" : "gp");
             foreach (var e in o)
             {
                 e.Fold = LibraryTracks.SearchText($"{e.Title} {e.Artist} {e.Album} {e.Year} {string.Join(" ", e.Tracks.Select(t => I18n.Data(t)))}");

@@ -140,7 +140,7 @@ namespace GuitarProGamer
                 FileMode = FileDialog.FileModeEnum.OpenFile, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Open a Guitar Pro song"),
                 Filters = new[] { "*.gp3,*.gp4,*.gp5,*.gpx,*.gp,*.rsong ; " + I18n.T("Guitar Pro and converted songs") }, UseNativeDialog = false
             };
-            OpenDlg.FileSelected += p => app.Songs.LoadSongFile(p);
+            OpenDlg.FileSelected += p => app.Songs.OpenExternal(p);
             parent.AddChild(OpenDlg);
         }
 

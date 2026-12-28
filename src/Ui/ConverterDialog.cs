@@ -18,9 +18,9 @@ namespace GuitarProGamer
         readonly ScrollContainer _scroll;
         readonly Control _list;
         Label _tools, _outLbl, _summary; Button _startBtn, _cancelBtn; CheckBox _audio;
-        FileDialog _files, _outDlg;
+        FileDialog _files;
         (bool scanning, bool running, int count, int processed, int pending, string error) _displayed;
-        public string OutDir => Cfg.GetS("conv_dir", ProjectSettings.GlobalizePath("user://convertidas"));
+        public string OutDir => SongFolder.Dir();
 
         public ConverterDialog(Main a) : base(a, I18n.T("Convert songs (.psarc)"), new Vector2(760, 520))
         {
@@ -43,7 +43,7 @@ namespace GuitarProGamer
             _outLbl = UiSkin.Lbl("", 12, Stage.Muted);
             _outLbl.ClipText = true;
             var r1 = UiSkin.Row(UiSkin.Btn(I18n.T("+ Add files"), () => _files.PopupCenteredRatio(0.7f), "folder"), _audio, UiSkin.Spacer(),
-                UiSkin.Btn(I18n.T("Output folder…"), () => _outDlg.PopupCenteredRatio(0.7f)));
+                UiSkin.Btn(I18n.T("Open folder"), () => { DirAccess.MakeDirRecursiveAbsolute(OutDir); OS.ShellOpen(OutDir); }, "folder"));
             Body.AddChild(r1);
             Body.AddChild(_outLbl);
             _summary = UiSkin.Lbl("", 13, Stage.Paper); _summary.ClipText = true; Body.AddChild(_summary);
@@ -54,9 +54,7 @@ namespace GuitarProGamer
             Body.AddChild(UiSkin.Row(_startBtn.With(b => b.SizeFlagsHorizontal = SizeFlags.ExpandFill), _cancelBtn, _clearBtn));
             _files = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenFiles, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Choose .psarc files"), Filters = new[] { "*.psarc ; " + I18n.T(".psarc files") } };
             _files.FilesSelected += p => AddFiles(p);
-            _outDlg = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem, Title = I18n.T("Where to save the converted songs") };
-            _outDlg.DirSelected += p => { Cfg.Set("conv_dir", p); RefreshInfo(); };
-            AddChild(_files); AddChild(_outDlg);
+            AddChild(_files);
         }
 
         public override void OnOpen() { RefreshInfo(); RefreshQueue(); }

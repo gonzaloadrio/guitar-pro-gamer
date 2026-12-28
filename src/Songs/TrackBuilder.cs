@@ -9,7 +9,18 @@ namespace GuitarProGamer
         public int String, Fret;
         public string Kind = NoteKind.Normal;
         public double Bend;
+        public Tech Tech;
+        public int SlideTo = -1, GraceFret = -1;
+        public int Finger = -1;      // fingering written in the file; -1 = let the app suggest one
+        // Guitar Pro writes these on the first note of the pair; LinkPairs moves them to where they are played.
+        public bool Hammer;
+        public int SlideNext;        // 1 = slide and pick again, 2 = legato slide
         public RawNote(int s, int f, string k = NoteKind.Normal) { String = s; Fret = f; Kind = k; }
+        public SNote ToNote(int st, int fret, int midi) => new(st, fret, midi, Kind)
+        {
+            Bend = Bend, Tech = Tech, SlideTo = SlideTo, GraceFret = GraceFret,
+            Shift = Tech.HasFlag(Tech.Harmonic) ? Technique.HarmonicShift(fret) : 0,
+        };
     }
 
     /// <summary>Neutral beat data coming from any reader.</summary>
@@ -46,6 +57,43 @@ namespace GuitarProGamer
                 _shapeIndex[Key(pairs)] = fing;
             }
             return _shapeIndex;
+        }
+
+        /// <summary>Applies hammer-ons, pull-offs and slides to the next note on the same string.</summary>
+        public static void LinkPairs(List<RawBeat> beats)
+        {
+            var last = new Dictionary<int, RawNote>();
+            foreach (var beat in beats.OrderBy(b => b.Tick))
+                foreach (var n in beat.Notes)
+                {
+                    if (n.Kind == NoteKind.Tie)
+                    {
+                        // a tied note passes the mark on to the note that follows it
+                        if (last.TryGetValue(n.String, out var held)) { n.Hammer |= held.Hammer; n.SlideNext = Math.Max(n.SlideNext, held.SlideNext); }
+                    }
+                    else if (n.Kind == NoteKind.Normal && last.TryGetValue(n.String, out var from) && from.Fret != n.Fret)
+                    {
+                        if (from.Hammer) n.Tech |= n.Fret > from.Fret ? Tech.HammerOn : Tech.PullOff;
+                        if (from.SlideNext > 0) { from.Tech |= Tech.Slide; from.SlideTo = n.Fret; }
+                        if (from.SlideNext == 2) n.Tech |= Tech.Linked;
+                    }
+                    last[n.String] = n;
+                }
+        }
+
+        /// <summary>Folds another voice into the main one: notes that start together become one event.</summary>
+        public static List<RawBeat> MergeVoices(List<RawBeat> main, List<RawBeat> other)
+        {
+            if (other.Count == 0) return main;
+            var byTick = new SortedDictionary<int, RawBeat>();
+            foreach (var b in main.Concat(other))
+            {
+                if (!byTick.TryGetValue(b.Tick, out var into)) { byTick[b.Tick] = b; continue; }
+                foreach (var n in b.Notes)
+                    if (!into.Notes.Exists(x => x.String == n.String)) into.Notes.Add(n);
+                into.Dur = Math.Max(into.Dur, b.Dur);
+            }
+            return byTick.Values.ToList();
         }
 
         /// <summary>Most comfortable (string, fret, midi) to play that note: the lowest possible fret. If it does not fit, it changes octave.</summary>
@@ -202,33 +250,45 @@ namespace GuitarProGamer
                 Tuning = tuning, AdaptNote = note, Measures = measures.ToList(), Capo = mode == "bass" ? 0 : capo
             };
             int order = 0;
+            var fileFingers = new List<(SNote note, int finger)>();
             var tagged = new List<(int tick, int order, SEvent ev)>();
             foreach (var b in beats)
             {
                 var notes = new List<SNote>();
-                var extras = new List<(int st, int fret, string kind, int add, double bend)>();
+                var extras = new List<(RawNote raw, int add)>();
+                var fingering = new List<(SNote note, int finger)>();
+                void Place(RawNote r, int st, int fret, int midi)
+                {
+                    var n = r.ToNote(st, fret, midi);
+                    notes.Add(n);
+                    if (r.Finger >= 0 && fret > 0) fingering.Add((n, r.Finger));
+                }
                 foreach (var r in b.Notes)
                 {
                     int st = r.String, fret = r.Fret;
                     if (mode == "bass")
                     {
-                        if (st <= 4) notes.Add(new SNote(st + 2, fret, orig[st - 1] + fret + 12, r.Kind) { Bend = r.Bend });
-                        else extras.Add((st, fret, r.Kind, 24, r.Bend));
+                        if (st <= 4) Place(r, st + 2, fret, orig[st - 1] + fret + 12);
+                        else extras.Add((r, 24));
                     }
-                    else if (mode == "seven" && st > 6) extras.Add((st, fret, r.Kind, 12, r.Bend));
+                    else if (mode == "seven" && st > 6) extras.Add((r, 12));
                     else if (mode == "seven" || mode == "trim" || st <= tuning.Count)
-                        notes.Add(new SNote(st, fret, orig[st - 1] + fret, r.Kind) { Bend = r.Bend });
+                        Place(r, st, fret, orig[st - 1] + fret);
                 }
                 foreach (var x in extras)
                 {
                     var taken = notes.Select(nn => nn.String).ToList();
-                    var fit = FitToGuitar(orig[x.st - 1] + x.fret + x.add, tuning, taken);
-                    if (fit != null) notes.Add(new SNote(fit.Value.st, fit.Value.fr, fit.Value.midi, x.kind) { Bend = x.bend });
+                    var fit = FitToGuitar(orig[x.raw.String - 1] + x.raw.Fret + x.add, tuning, taken);
+                    if (fit == null) continue;
+                    var moved = x.raw.ToNote(fit.Value.st, fit.Value.fr, fit.Value.midi);
+                    moved.SlideTo = -1; moved.Tech &= ~(Tech.Slide | Tech.SlideOut);    // another position: the target fret no longer applies
+                    notes.Add(moved);
                 }
                 if (notes.Count == 0) continue;
                 var ev = new SEvent { Tick = b.Tick, Dur = b.Dur, Notes = notes, Text = b.Text ?? "", Measure = b.Measure, Chord = b.Chord ?? "", Stroke = b.Stroke ?? "" };
                 ev.StrokeAuto = ev.Stroke == "";
                 tagged.Add((ev.Tick, order++, ev));
+                fileFingers.AddRange(fingering);
             }
             if (tagged.Count == 0) return null;
             foreach (var t in tagged.OrderBy(t => t.tick).ThenBy(t => t.order)) td.Events.Add(t.ev);
@@ -245,6 +305,7 @@ namespace GuitarProGamer
                 }
             }
             AssignFingers(td.Events);
+            foreach (var (n, finger) in fileFingers) n.Finger = Math.Min(finger, 4);
             return td;
         }
 

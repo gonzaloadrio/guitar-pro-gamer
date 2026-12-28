@@ -465,7 +465,7 @@ namespace GuitarProGamer
                         {
                             ed.CurTick = h.Value.ev.Tick; ed.CurString = h.Value.n.String;
                             _drag = (ed.CurTick, ed.CurString); _dragMoved = false;
-                            if (h.Value.n.Playable) app.Synth.Note(h.Value.n.Midi, bend: h.Value.n.Bend);
+                            if (h.Value.n.Playable) app.Synth.Note(h.Value.n.Target, bend: h.Value.n.Bend);
                         }
                         else { ed.CurTick = SongEdit.Snap(Tr, TickAt(mb.Position.X - 11), ed.Grid); ed.CurString = StringAt(mb.Position.Y); }
                     }

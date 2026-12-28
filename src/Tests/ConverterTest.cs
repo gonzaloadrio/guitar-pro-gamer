@@ -54,7 +54,7 @@ namespace GuitarProGamer
                 File.WriteAllText(Path.Combine(folder, "ignore.txt"), "");
                 for (int i = 0; i < count; i++) File.WriteAllText(Path.Combine(nested, $"{i}.psarc"), "");
                 WriteExercise(exercise);
-                Cfg.Set("conv_dir", Path.Combine(root, "output"), false);
+                Cfg.Set("songs_dir", Path.Combine(root, "output"), false);
                 dialog.Open();
                 Button Find(string key) => dialog.FindChildren("*", "Button", true, false).OfType<Button>().First(b => b.Text.Equals(I18n.T(key), StringComparison.OrdinalIgnoreCase));
                 var start = Find("▶ Convert");
@@ -124,6 +124,32 @@ namespace GuitarProGamer
                 dialog.Close();
                 frames = await Until(() => list.GetRoot()?.GetChildCount() >= exercises + 1);
                 Require(list.GetSelected() != null, $"library populated after {frames} frames");
+                await Until(() => !SongCatalog.Analyzing);
+                var sort = app.Lib.FindChildren("*", "OptionButton", true, false).OfType<OptionButton>()
+                    .Single(b => b.GetItemText(0) == I18n.T("Relevance / title A-Z"));
+                var firstRow = list.GetRoot().GetFirstChild();
+                begin = Time.GetTicksMsec();
+                foreach (int key in new[] { 1, 2, 0, 11 })
+                {
+                    sort.Select(key);
+                    sort.EmitSignal(OptionButton.SignalName.ItemSelected, key);
+                }
+                Require(list.GetSelected() != null && GodotObject.IsInstanceValid(firstRow) && list.GetRoot().GetFirstChild() == firstRow,
+                    $"four sorts reuse rows in {Time.GetTicksMsec() - begin} ms");
+                var search = app.Lib.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().First(l => l.IsVisibleInTree());
+                search.Text = "absent123";
+                search.EmitSignal(LineEdit.SignalName.TextChanged, search.Text);
+                await Until(() => list.GetRoot().GetChildCount() == 0);
+                search.Text = "test";
+                search.EmitSignal(LineEdit.SignalName.TextChanged, search.Text);
+                await Until(() => list.GetRoot().GetChildCount() == exercises + 1);
+                Require(list.GetSelected() != null, "filter and restore large library");
+                string imported = Directory.CreateDirectory(Path.Combine(root, "import", "extra")).FullName;
+                File.Copy(Path.Combine(dialog.OutDir, "exercise", "cancion.rsong"), Path.Combine(imported, "cancion.rsong"));
+                var add = app.Lib.GetChildren().OfType<FileDialog>().Single(d => d.Title == I18n.T("Add the songs of a folder"));
+                add.EmitSignal(FileDialog.SignalName.DirSelected, Path.Combine(root, "import"));
+                await Until(() => list.GetRoot().GetChildCount() == exercises + 2);
+                Require(File.Exists(Path.Combine(dialog.OutDir, "extra", "cancion.rsong")), "background import into the songs folder");
                 await Until(() => !SongCatalog.Analyzing);
                 tree.Quit();
             }

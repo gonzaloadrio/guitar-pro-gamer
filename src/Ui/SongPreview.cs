@@ -161,7 +161,7 @@ namespace GuitarProGamer
                     AddChild(voice);
                     _voices[n.String] = voice;
                 }
-                voice.Stream = _app.Synth.NoteStream(n.Midi, n.Bend);
+                voice.Stream = _app.Synth.NoteStream(n.Target, n.Bend);
                 voice.Play();
             }
         }
