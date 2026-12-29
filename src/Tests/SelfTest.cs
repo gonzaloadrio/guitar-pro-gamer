@@ -89,6 +89,43 @@ namespace GuitarProGamer
                 if (System.IO.Directory.Exists(converted)) System.IO.Directory.Delete(converted);
                 System.IO.Directory.Delete(dir);
             }
+
+            string toolDir = System.IO.Directory.CreateTempSubdirectory("gpg-tools-").FullName;
+            try
+            {
+                string[] winExts = { ".exe", ".cmd", ".bat", ".com" };
+                string vgmCli = toolDir.PathJoin("vgmstream-cli.exe");
+                string vgm123 = toolDir.PathJoin("vgmstream123.exe");
+                System.IO.File.WriteAllText(vgm123, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgm123), StringComparison.OrdinalIgnoreCase),
+                    "tool finder falls back to second candidate");
+                System.IO.File.WriteAllText(vgmCli, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgmCli), StringComparison.OrdinalIgnoreCase),
+                    "tool finder prefers first candidate with Windows extension");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "nonexistent-tool") == "",
+                    "tool finder returns empty string when missing");
+            }
+            finally
+            {
+                System.IO.Directory.Delete(toolDir, true);
+            }
+
+            Check(Ww2Ogg.Core.CodebookLibrary.AoTuV != null && Ww2Ogg.Core.CodebookLibrary.Default != null,
+                "Ww2Ogg.Core embedded codebooks load");
+            string badOgg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"gpg-bad-{Guid.NewGuid():N}.ogg");
+            try
+            {
+                using var badWem = new System.IO.MemoryStream(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+                bool ok = WemDecoder.TryConvertToOgg(badWem, badOgg, out string wemErr);
+                Check(!ok && !string.IsNullOrEmpty(wemErr) && !System.IO.File.Exists(badOgg),
+                    "WemDecoder rejects invalid input cleanly");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(badOgg)) System.IO.File.Delete(badOgg); } catch { }
+            }
         }
 
         void SongFolderChecks()
@@ -261,9 +298,60 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void AsioGameTimingChecks()
+        {
+            foreach (var (rate, size, skipped) in new[] {
+                (44100, 64, 17), (48000, 64, 18), (48000, 512, 3), (48000, 1024, 3),
+                (96000, 128, 18), (192000, 256, 18) })
+            {
+                var queue = new AsioGameQueue(rate, size);
+                var input = new Vector2[size];
+                var output = new Vector2[size];
+                input[0] = Vector2.One;
+                double predicted = queue.LatencySeconds;
+                int silent = 0;
+                for (; silent <= skipped; silent++)
+                {
+                    queue.WriteStereo(input, size);
+                    input[0] = Vector2.Zero;
+                    if (queue.Read(output) != 0) break;
+                }
+                double elapsed = (double)silent * size / rate;
+                Check(silent == skipped && output[0] == Vector2.One && predicted == elapsed &&
+                    queue.LatencySeconds == elapsed, $"ASIO impulse delay at {rate} Hz / {size}: {elapsed * 1000:F2} ms");
+            }
+
+            var batched = new AsioGameQueue(48000, 64);
+            var batch = new Vector2[1600];
+            var block = new Vector2[64];
+            batched.WriteStereo(batch, batch.Length);
+            batched.Read(block);
+            double delay = batched.LatencySeconds;
+            batched.Read(block);
+            Check(delay == .032 && batched.LatencySeconds == delay, "ASIO batch overfill counted without per-callback jitter");
+            while (batched.Available > 0) batched.Read(block);
+            batched.Read(block);
+            Check(!batched.Primed && batched.Underruns == 1 && batched.LatencySeconds == .024,
+                "ASIO underrun resets the delay estimate");
+            batched.WriteStereo(batch, 1280);
+            batched.Read(block);
+            Check(batched.Primed && batched.LatencySeconds == 1216.0 / 48000, "ASIO re-prime measures the new queue");
+            batched.WriteStereo(batch, 384);
+            batched.Read(block);
+            double adjusted = batched.LatencySeconds;
+            for (int i = 0; i < 1000; i++)
+            {
+                batched.WriteStereo(batch, block.Length);
+                batched.Read(block);
+            }
+            Check(adjusted > 1216.0 / 48000 && adjusted < delay && Math.Abs(batched.LatencySeconds - delay) < .0001,
+                "ASIO delay follows a sustained queue change smoothly");
+        }
+
         void AsioChecks()
         {
             GD.Print("== asio");
+            AsioGameTimingChecks();
             var formats = new[]
             {
                 (AsioSampleType.Int16LSB, 1e-3f),
@@ -554,6 +642,235 @@ namespace GuitarProGamer
             Check(MathF.Abs(outL[^1]) < 1e-4f, "amp dsp bypass still enforces mute ramp");
         }
 
+        void TuningAdaptChecks()
+        {
+            GD.Print("== tuning adaptation");
+            var std6to1 = new[] { 40, 45, 50, 55, 59, 64 };
+            var dropD6to1 = new[] { 38, 45, 50, 55, 59, 64 };
+
+            var cSharpTr = new STrack
+            {
+                Name = "Rhythm", Tuning = new() { 61, 56, 52, 47, 42, 37 }, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Tick = 960, Dur = 480, Notes = { new SNote(6, 14, 51) { SlideTo = 12 } } },
+                    new SEvent { Tick = 1440, Dur = 480, Notes = { new SNote(6, 14, 51, NoteKind.Tie) } },
+                    new SEvent { Tick = 1920, Dur = 480, Notes = { new SNote(5, 0, 42) } },
+                    new SEvent { Tick = 2400, Dur = 480, Chord = "E5", Notes = { new SNote(6, 3, 40), new SNote(5, 5, 47), new SNote(4, 5, 52) } },
+                    new SEvent { Tick = 2880, Dur = 480, Chord = "F#5", Notes = { new SNote(6, 5, 42), new SNote(5, 7, 49), new SNote(4, 7, 54) } },
+                    new SEvent { Tick = 3360, Dur = 480, Chord = "C#5", Notes = { new SNote(6, 0, 37), new SNote(5, 2, 44), new SNote(4, 2, 49) } },
+                    new SEvent { Tick = 3840, Dur = 480, Chord = "C#m", Notes = { new SNote(6, 0, 37), new SNote(5, 2, 44), new SNote(4, 2, 49), new SNote(3, 0, 52), new SNote(2, 0, 56), new SNote(1, 0, 61) } },
+                },
+                Moves = { (0, 0) }
+            };
+            var adCSharp = TrackBuilder.AdaptToTuning(cSharpTr, std6to1);
+            Check(adCSharp.Tuning.SequenceEqual(Chords.GuitarStd), "C# std -> E std updates tuning to Standard");
+            var n0 = adCSharp.Events[0].Notes[0];
+            Check(n0.String == 6 && n0.Fret == 11 && n0.Midi == 51 && n0.SlideTo == 9,
+                "C# std (6:14 slide->12) remaps to E std (6:11 slide->9) at exact same pitch");
+            var n1 = adCSharp.Events[1].Notes[0];
+            Check(n1.String == 6 && n1.Fret == 11 && n1.Kind == NoteKind.Tie, "tied note stays on remapped string & fret");
+            var n2 = adCSharp.Events[2].Notes[0];
+            Check(n2.String == 6 && n2.Fret == 2 && n2.Midi == 42, "C# std open 5th (F#2) remaps to E std (6:2) at exact same pitch");
+            var e5 = adCSharp.Events[3].Notes;
+            Check(adCSharp.Events[3].Chord == "E5" && e5[0].String == 6 && e5[0].Fret == 0 && e5[0].Midi == 40 &&
+                e5[1].String == 5 && e5[1].Fret == 2 && e5[1].Midi == 47 &&
+                e5[2].String == 4 && e5[2].Fret == 2 && e5[2].Midi == 52,
+                "C# std E5 (3-5-5) remaps to E std open E5 (0-2-2) at exact same pitch");
+            var fs5 = adCSharp.Events[4].Notes;
+            Check(fs5[0].String == 6 && fs5[0].Fret == 2 && fs5[1].String == 5 && fs5[1].Fret == 4 && fs5[2].String == 4 && fs5[2].Fret == 4,
+                "C# std F#5 (5-7-7) remaps to E std F#5 (2-4-4) at exact same pitch");
+            var cs5 = adCSharp.Events[5].Notes;
+            int cs5Span = cs5.Max(x => x.Fret) - cs5.Min(x => x.Fret);
+            Check(cs5.Select(x => x.String).Distinct().Count() == 3 && cs5Span <= 3 &&
+                cs5.All(x => adCSharp.Tuning[x.String - 1] + x.Fret == x.Midi) &&
+                cs5[0].Midi == 49 && cs5[1].Midi == 56 && cs5[2].Midi == 61,
+                "low C#5 below E2 shifts +1 octave into compact playable voicing in original key");
+            var csm = adCSharp.Events[6].Notes;
+            int csmSpan = csm.Max(x => x.Fret) - csm.Min(x => x.Fret);
+            Check(csm.Select(x => x.String).Distinct().Count() == 6 && csmSpan <= 3 &&
+                csm.All(x => adCSharp.Tuning[x.String - 1] + x.Fret == x.Midi),
+                "6-string low C#m remaps cleanly to playable 6-string barre chord");
+
+            var dropDTr = new STrack
+            {
+                Name = "Drop D", Tuning = new() { 64, 59, 55, 50, 45, 38 }, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Tick = 960, Dur = 480, Notes = { new SNote(6, 2, 40) } },
+                    new SEvent { Tick = 1440, Dur = 480, Chord = "D5", Notes = { new SNote(6, 0, 38), new SNote(5, 0, 45), new SNote(4, 0, 50) } },
+                },
+                Moves = { (0, 0) }
+            };
+            var adDropD = TrackBuilder.AdaptToTuning(dropDTr, std6to1);
+            Check(adDropD.Events[0].Notes[0].String == 6 && adDropD.Events[0].Notes[0].Fret == 0 && adDropD.Events[0].Notes[0].Midi == 40,
+                "Drop D (6:2 = E2) remaps to E std open (6:0 = E2)");
+            var d5 = adDropD.Events[1].Notes;
+            int d5Span = d5.Where(x => x.Fret > 0).DefaultIfEmpty().Max(x => x?.Fret ?? 0) - d5.Where(x => x.Fret > 0).DefaultIfEmpty().Min(x => x?.Fret ?? 0);
+            Check(d5.Select(x => x.String).Distinct().Count() == 3 && d5Span <= 3 &&
+                d5[0].Midi == 50 && d5[1].Midi == 57 && d5[2].Midi == 62 &&
+                d5.All(x => adDropD.Tuning[x.String - 1] + x.Fret == x.Midi),
+                "Drop D low D5 remaps +1 octave to playable D5 on E std");
+
+            var stdTr = new STrack
+            {
+                Name = "Std", Tuning = Chords.GuitarStd.ToList(), Measures = { new SMeasure() },
+                Events = { new SEvent { Tick = 960, Dur = 960, Chord = "E5", Notes = { new SNote(6, 0, 40), new SNote(5, 2, 47), new SNote(4, 2, 52) } } },
+                Moves = { (0, 0) }
+            };
+            var adRev = TrackBuilder.AdaptToTuning(stdTr, dropD6to1);
+            var revNotes = adRev.Events[0].Notes;
+            Check(revNotes[0].String == 6 && revNotes[0].Fret == 2 && revNotes[0].Midi == 40 &&
+                revNotes[1].String == 5 && revNotes[1].Fret == 2 && revNotes[1].Midi == 47 &&
+                revNotes[2].String == 4 && revNotes[2].Fret == 2 && revNotes[2].Midi == 52,
+                "E std open E5 remaps to Drop D (6:2, 5:2, 4:2) at exact same pitch");
+
+            Check(ReferenceEquals(TrackBuilder.AdaptToTuning(stdTr, std6to1), stdTr), "matching tuning returns original track");
+
+            var techniques = new STrack
+            {
+                Tuning = dropDTr.Tuning, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Notes = { new SNote(4, 0, 50) } },
+                    new SEvent { Notes = { new SNote(6, 0, 38), new SNote(4, 0, 50, NoteKind.Tie) } },
+                    new SEvent { Notes = { new SNote(6, 0, 38), new SNote(5, 0, 45), new SNote(4, 0, 50, NoteKind.Tie) } },
+                    new SEvent { Notes = { new SNote(6, 5, 43) { Tech = Tech.Harmonic, Shift = 19 } } },
+                    new SEvent { Notes = { new SNote(4, 7, 57) { Tech = Tech.Harmonic, Shift = 12 } } },
+                    new SEvent { Notes = { new SNote(6, 0, 38) { Tech = Tech.Slide, SlideTo = 2 } } },
+                    new SEvent { Notes = { new SNote(6, 2, 40) { Tech = Tech.Linked } } },
+                    new SEvent { Notes = { new SNote(6, 5, 43) { Tech = Tech.Slide, SlideTo = 7 } } },
+                    new SEvent { Notes = { new SNote(6, 7, 45) { Tech = Tech.Linked } } },
+                    new SEvent { Notes = { new SNote(6, 3, 41) { Tech = Tech.Slide, SlideTo = 20 } } },
+                    new SEvent { Notes = { new SNote(6, 20, 58) { Tech = Tech.Linked } } }
+                }
+            };
+            var mapped = TrackBuilder.AdaptToTuning(techniques, std6to1).Events;
+            var held = mapped[1].Notes[1];
+            Check(held.String == mapped[0].Notes[0].String && held.String != mapped[1].Notes[0].String &&
+                held.Midi == 50 && mapped[1].Notes[0].Midi == 50, "adaptation reserves tied strings before new attacks");
+            Check(mapped[2].Notes.Select(n => n.String).Distinct().Count() == 3 &&
+                mapped[2].Notes[2].String == held.String && mapped[2].Notes.Select(n => n.Midi).SequenceEqual(new[] { 50, 57, 50 }),
+                "chord voicing respects held strings");
+            var harmonic = mapped[3].Notes[0];
+            Check(harmonic.Target == 62 && harmonic.Midi == Chords.GuitarStd[harmonic.String - 1] + harmonic.Fret &&
+                (harmonic.Tech.HasFlag(Tech.Harmonic) ? Technique.HarmonicShift(harmonic.Fret) : 0) == harmonic.Shift,
+                "moved harmonic has a playable sounding pitch");
+            Check(mapped[4].Notes[0].Target == 69 && mapped[4].Notes[0].Tech.HasFlag(Tech.Harmonic),
+                "unchanged harmonic stays a harmonic");
+            Check(mapped[5].Notes[0].SlideTo == -1 && !mapped[5].Notes[0].Tech.HasFlag(Tech.Slide) &&
+                mapped[6].Notes[0].Midi == 40 && !mapped[6].NoPick, "octave boundary removes an impossible slide and its link");
+            Check(mapped[7].Notes[0].SlideTo == mapped[8].Notes[0].Fret &&
+                mapped[7].Notes[0].String == mapped[8].Notes[0].String && mapped[8].NoPick,
+                "playable slide ends at the actual linked note");
+            Check(techniques.Events[5].Notes[0].SlideTo == 2 && techniques.Events[6].NoPick,
+                "adaptation does not edit the source slide");
+            Check(mapped[9].Notes[0].SlideTo == 18 && mapped[10].Notes[0].String == 6 &&
+                mapped[10].Notes[0].Fret == 18 && mapped[10].NoPick, "long slide takes priority over an easier hand position");
+        }
+
+        void LiveMonitorChecks()
+        {
+            GD.Print("== live monitor");
+            var std = Chords.GuitarStd; // 64, 59, 55, 50, 45, 40 (strings 1..6)
+
+            var (m440, c440) = LiveMonitor.FreqToMidi(440.0);
+            Check(m440 == 69 && Math.Abs(c440) < 0.01, "FreqToMidi A440 = MIDI 69");
+            double a444 = 440.0 * Math.Pow(2.0, 25.0 / 1200.0);
+            var (mDet, cDet) = LiveMonitor.FreqToMidi(a444, 25.0);
+            Check(mDet == 69 && Math.Abs(cDet) < 0.05, "FreqToMidi respects detuned recording");
+
+            var t3_7 = new System.Collections.Generic.List<SNote> { new(3, 7, 62) };
+            Check(LiveMonitor.TryResolvePosition(62, std, t3_7, 7, 7, 0, 0, out int s, out int f, out bool on)
+                && s == 3 && f == 7 && on, "exact target match anchors on (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(61, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 6 && !on, "1 fret flat stays on target string (3, 6)");
+            Check(LiveMonitor.TryResolvePosition(63, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 8 && !on, "1 fret sharp stays on target string (3, 8)");
+            Check(LiveMonitor.TryResolvePosition(57, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "adjacent string at same fret anchors on (4, 7)");
+            Check(LiveMonitor.TryResolvePosition(66, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 2 && f == 7 && !on, "adjacent higher string at same fret anchors on (2, 7)");
+
+            var t5_0 = new System.Collections.Generic.List<SNote> { new(5, 0, 45) };
+            Check(LiveMonitor.TryResolvePosition(50, std, t5_0, 3, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 0 && !on, "wrong open string anchors on (4, 0) rather than (5, 5)");
+
+            var tBend = new System.Collections.Generic.List<SNote> { new(3, 7, 62) { Bend = 2.0 } };
+            Check(LiveMonitor.TryResolvePosition(63, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "mid-bend stays anchored on fretted position (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(64, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "full-bend target stays anchored on (3, 7)");
+
+            var capo2 = std.Select(m => m + 2).ToArray();
+            var tCapo = new System.Collections.Generic.List<SNote> { new(5, 2, 49) };
+            Check(LiveMonitor.TryResolvePosition(49, capo2, tCapo, 3, 7, 0, 0, out s, out f, out on)
+                && s == 5 && f == 2 && on, "capo tuning maps fret relative to capo");
+
+            Check(LiveMonitor.TryResolvePosition(57, std, null, 7, 7, 4, 5, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "free play prefers previous string in visible window");
+
+            Check(!LiveMonitor.TryResolvePosition(30, std, null, 4, 7, 0, 0, out s, out f, out on),
+                "out-of-range low pitch returns false");
+
+            double[] emFreqs = { 82.41, 123.47, 164.81, 196.00, 246.94, 329.63 };
+            bool[] e2HarmOnly = { true, false, true, false, true, true };
+            Check(!LiveMonitor.IsPolyphonicChord(82.41, emFreqs, e2HarmOnly, out _),
+                "single low E harmonics not mistaken for full Em chord");
+            bool[] emStrum = { true, true, true, true, true, true };
+            Check(LiveMonitor.IsPolyphonicChord(82.41, emFreqs, emStrum, out int matched) && matched == 6,
+                "strummed Em recognized as polyphonic chord");
+            Check(LiveMonitor.IsPolyphonicChord(0.0, emFreqs, new[] { true, true, false, false, false, false }, out matched) && matched == 2,
+                "unpitched YIN with >=2 chord notes recognized as polyphonic");
+
+            Check(LiveMonitor.ComputeFadeAlpha(0.10) == 1f &&
+                LiveMonitor.ComputeFadeAlpha(0.30) > 0f && LiveMonitor.ComputeFadeAlpha(0.30) < 1f &&
+                LiveMonitor.ComputeFadeAlpha(1.0) == 0f, "live fade hold and decay curve");
+
+            var ana = new Analyzer();
+            ana.Start();
+            try
+            {
+                const double sr = 48000.0;
+                var tone = new float[4096];
+                for (int i = 0; i < tone.Length; i++) tone[i] = (float)(0.25 * Math.Sin(2 * Math.PI * 220.0 * i / sr));
+                ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = tone, YinLength = tone.Length, Fs = sr, Gate = 0.004 });
+                AnalysisResult r = null;
+                for (int t = 0; t < 100 && r == null; t++) { System.Threading.Thread.Sleep(5); r = ana.Take("live"); }
+                Check(r != null && !r.Quiet && Math.Abs(r.F - 220.0) < 2.0 && r.Rms > 0.1,
+                    $"analyzer live single note at {sr} Hz (F={r?.F:F1})");
+
+                void CheckLiveChord(double rate, double[] targets, double[] signal, bool chord, string label)
+                {
+                    int length = 4096 * Dsp.SpectrumDecimation(rate);
+                    var samples = System.Buffers.ArrayPool<float>.Shared.Rent(length + 1);
+                    // An oversized rented array must never contribute its unused tail.
+                    Array.Clear(samples);
+                    for (int i = 0; i < length; i++)
+                        foreach (double f in signal)
+                            samples[i] += (float)(0.05 * Math.Sin(2 * Math.PI * f * i / rate));
+                    ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = samples, Length = length, Pooled = true,
+                        YinLength = length / 2, Fs = rate, Gate = 0.004, Freqs = targets.ToList() });
+                    AnalysisResult result = null;
+                    for (int t = 0; t < 100 && result == null; t++) { System.Threading.Thread.Sleep(5); result = ana.Take("live"); }
+                    Check(result?.Heard != null && !result.Quiet && result.Heard.All(b => b) &&
+                        LiveMonitor.IsPolyphonicChord(result.F, targets, result.Heard, out _) == chord,
+                        $"analyzer live {label} at {rate} Hz (YIN={result?.F:F1})");
+                }
+
+                double[] a5 = { 110.0, 164.81, 220.0 };
+                double[] harmonics = { 82.41, 164.82, 247.23, 329.64 };
+                foreach (double rate in new[] { 44100.0, 48000.0, 96000.0, 192000.0 })
+                {
+                    CheckLiveChord(rate, emFreqs, emFreqs, true, "Em");
+                    CheckLiveChord(rate, a5, a5, true, "A5");
+                    CheckLiveChord(rate, a5, new[] { 55.0, 110.0, 165.0, 220.0 }, false, "low A with harmonics");
+                    CheckLiveChord(rate, harmonics, harmonics, false, "single E with harmonics");
+                }
+            }
+            finally { ana.Stop(); }
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -760,8 +1077,10 @@ namespace GuitarProGamer
             SongFolderChecks();
             TuningChecks();
             NavChecks();
+            TuningAdaptChecks();
             AsioChecks();
             VstChecks();
+            LiveMonitorChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();

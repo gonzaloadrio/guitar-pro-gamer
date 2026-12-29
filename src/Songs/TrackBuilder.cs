@@ -309,6 +309,280 @@ namespace GuitarProGamer
             return td;
         }
 
+        /// <summary>Remaps a 6-string track's frets/strings to the player's guitar tuning (6th..1st string)
+        /// keeping concert pitch where possible. Notes and chords that cannot fit on the available strings
+        /// move by octaves to stay in key with the original audio.</summary>
+        public static STrack AdaptToTuning(STrack td, IReadOnlyList<int> guitarTuning6to1)
+        {
+            if (td == null || td.Tuning.Count != 6 || guitarTuning6to1 == null || guitarTuning6to1.Count != 6) return td;
+            var myTuning = new List<int>(6);
+            for (int i = 0; i < 6; i++) myTuning.Add(guitarTuning6to1[5 - i] + td.Capo);
+            if (myTuning.SequenceEqual(td.Tuning)) return td;
+
+            int myMin = myTuning.Min(), myMax = myTuning.Max();
+            var o = new STrack { Name = td.Name, Tuning = myTuning, Measures = td.Measures, Capo = td.Capo, AdaptNote = td.AdaptNote };
+            int handFret = -1;
+            var previous = new Dictionary<int, (SNote source, SNote mapped)>();
+
+            foreach (var ev in td.Events)
+            {
+                var e2 = ev.Copy();
+                int used = 0;
+                var movable = new List<SNote>();
+                // Ties already occupy the previous string, regardless of the order in the file.
+                foreach (var n in e2.Notes)
+                {
+                    if (n.Kind != NoteKind.Tie) continue;
+                    if (previous.TryGetValue(n.String, out var prev) && (used & (1 << prev.mapped.String)) == 0)
+                    {
+                        var held = prev.mapped;
+                        n.String = held.String; n.Fret = held.Fret; n.Midi = held.Midi; n.Shift = held.Shift;
+                        n.Tech = (n.Tech & ~Tech.Harmonic) | (held.Tech & Tech.Harmonic);
+                    }
+                    else RemapSingle(n, myTuning, myMin, myMax, handFret, used);
+                    used |= 1 << n.String;
+                }
+
+                foreach (var n in e2.Notes)
+                {
+                    if (!n.Playable || n.String < 1 || n.String > 6) continue;
+                    if (n.Tech.HasFlag(Tech.Harmonic))
+                    {
+                        // A natural harmonic is tied to a node on a particular open pitch.
+                        // Retain that node when possible, otherwise fret the sounding pitch.
+                        if (td.Tuning[n.String - 1] == myTuning[n.String - 1] && (used & (1 << n.String)) == 0)
+                        {
+                            used |= 1 << n.String;
+                            continue;
+                        }
+                        n.Midi = n.Target;
+                        n.Shift = 0;
+                        n.Tech &= ~Tech.Harmonic;
+                    }
+                    movable.Add(n);
+                }
+
+                if (movable.Count >= 2)
+                    RemapChord(movable, myTuning, myMin, myMax, handFret, used);
+                else if (movable.Count == 1)
+                {
+                    var n = movable[0];
+                    // Finish a slide on the starting string even when a shorter reach
+                    // would put the same pitch on a different string.
+                    if (previous.TryGetValue(n.String, out var from) && from.source.Tech.HasFlag(Tech.Slide) &&
+                        from.source.SlideTo == n.Fret && from.mapped.SlideTo >= 0 &&
+                        (used & (1 << from.mapped.String)) == 0 &&
+                        myTuning[from.mapped.String - 1] + from.mapped.SlideTo == FitPitchToRange(n.Midi, myMin, myMax))
+                    {
+                        n.String = from.mapped.String;
+                        n.Fret = from.mapped.SlideTo;
+                        n.Midi = myTuning[n.String - 1] + n.Fret;
+                    }
+                    else RemapSingle(n, myTuning, myMin, myMax, handFret, used);
+                }
+
+                int pos = -1;
+                foreach (var n in e2.Notes)
+                {
+                    if (!n.Playable) continue;
+                    used |= 1 << n.String;
+                    if (n.Fret > 0 && (pos < 0 || n.Fret < pos)) pos = n.Fret;
+                }
+
+                for (int i = 0; i < e2.Notes.Count; i++)
+                {
+                    var src = ev.Notes[i];
+                    var n = e2.Notes[i];
+                    bool hasPrev = previous.TryGetValue(src.String, out var prev);
+                    if (n.Kind == NoteKind.Dead)
+                    {
+                        int preferred = hasPrev ? prev.mapped.String : src.String;
+                        if ((used & (1 << preferred)) != 0)
+                            preferred = Enumerable.Range(1, 6).Where(s => (used & (1 << s)) == 0)
+                                .OrderBy(s => Math.Abs(s - src.String)).FirstOrDefault();
+                        if (preferred == 0) continue;
+                        used |= 1 << preferred;
+                        n.String = preferred;
+                        n.Fret = Math.Clamp(handFret >= 0 ? handFret : n.Fret, 0, 24);
+                        n.Midi = myTuning[n.String - 1] + n.Fret;
+                        previous.Remove(src.String);
+                        continue;
+                    }
+
+                    // Pair slides by original string. An octave change can make the
+                    // two ends incompatible even if each pitch alone fits the guitar.
+                    if (n.Playable && hasPrev && prev.source.SlideTo == src.Fret && prev.source.Tech.HasFlag(Tech.Slide))
+                    {
+                        if (prev.mapped.String != n.String || prev.mapped.SlideTo != n.Fret)
+                        {
+                            ClearSlide(prev.mapped);
+                            n.Tech &= ~Tech.Linked;
+                        }
+                    }
+                    if (src.SlideTo >= 0)
+                    {
+                        n.SlideTo = n.Fret + src.SlideTo - src.Fret;
+                        if (n.SlideTo < 0 || n.SlideTo > 24) ClearSlide(n);
+                    }
+                    previous[src.String] = (src, n);
+                }
+                if (pos > 0) handFret = pos;
+                o.Events.Add(e2);
+            }
+
+            o.Moves = ComputeMoves(o.Events);
+            AssignFingers(o.Events);
+            return o;
+        }
+
+        static int FitPitchToRange(int midi, int minOpen, int maxOpen)
+        {
+            while (midi < minOpen) midi += 12;
+            while (midi > maxOpen + 24) midi -= 12;
+            return midi;
+        }
+
+        static void ClearSlide(SNote n)
+        {
+            n.SlideTo = -1;
+            n.Tech &= ~(Tech.Slide | Tech.SlideOut);
+        }
+
+        static void RemapSingle(SNote n, List<int> myTuning, int myMin, int myMax, int handFret, int used)
+        {
+            int midi = FitPitchToRange(n.Midi, myMin, myMax);
+            bool shifted = midi != n.Midi;
+            int bestS = 0, bestF = 0;
+            double bestCost = double.MaxValue;
+            for (int s = 1; s <= 6; s++)
+            {
+                if ((used & (1 << s)) != 0) continue;
+                // Prefer exact pitch. If its only string is held, use the nearest
+                // octave on a free string rather than interrupting the sustain.
+                int open = myTuning[s - 1];
+                int f = FitPitchToRange(midi, open, open) - open;
+                double cost = 100 * Math.Abs(open + f - midi) + (shifted ? 0.45 : 1.4) * Math.Abs(s - n.String) + 0.12 * f;
+                if (!shifted && s == n.String) cost -= 1.8;
+                if (f > 19 && n.Fret <= 17) cost += (f - 19) * 2.5;
+                if (handFret >= 0)
+                {
+                    if (f > 0) cost += 0.65 * Math.Abs(f - handFret);
+                    else cost += handFret > 6 && n.Fret > 0 ? 2.0 : 0.25 * handFret;
+                }
+                if (n.SlideTo >= 0 && f + n.SlideTo - n.Fret is >= 0 and <= 24) cost -= 1.5;
+                if (cost < bestCost) { bestCost = cost; bestS = s; bestF = f; }
+            }
+            if (bestS == 0) return;
+            n.String = bestS; n.Fret = bestF; n.Midi = myTuning[bestS - 1] + bestF;
+        }
+
+        static void RemapChord(List<SNote> notes, List<int> myTuning, int myMin, int myMax, int handFret, int used)
+        {
+            int k = notes.Count;
+            var origS = new int[k];
+            var midis = new int[k];
+            int minMidi = int.MaxValue, maxMidi = int.MinValue;
+            int origMinS = 99, origMaxS = 0;
+            for (int i = 0; i < k; i++)
+            {
+                origS[i] = notes[i].String;
+                midis[i] = notes[i].Midi;
+                if (midis[i] < minMidi) minMidi = midis[i];
+                if (midis[i] > maxMidi) maxMidi = midis[i];
+                if (origS[i] < origMinS) origMinS = origS[i];
+                if (origS[i] > origMaxS) origMaxS = origS[i];
+            }
+            int origGaps = Math.Max(0, (origMaxS - origMinS + 1) - k);
+
+            // If the chord's bass note is below our lowest string, raise the whole chord an octave
+            // so power chords / triads keep their clean voicing instead of inverting or colliding.
+            int chordOct = 0;
+            while (minMidi + chordOct < myMin && maxMidi + chordOct + 12 <= myMax + 20) chordOct += 12;
+            while (maxMidi + chordOct > myMax + 24 && minMidi + chordOct - 12 >= myMin) chordOct -= 12;
+            for (int i = 0; i < k; i++)
+                midis[i] = FitPitchToRange(midis[i] + chordOct, myMin, myMax);
+
+            // Build valid (string, fret) candidates per note.
+            var cands = new List<(int s, int f)>[k];
+            for (int i = 0; i < k; i++)
+            {
+                cands[i] = new List<(int, int)>(6);
+                for (int s = 1; s <= 6; s++)
+                {
+                    int f = midis[i] - myTuning[s - 1];
+                    if (f >= 0 && f <= 24) cands[i].Add((s, f));
+                }
+            }
+
+            var chosen = new (int s, int f)[k];
+            var best = new (int s, int f)[k];
+            double bestCost = double.MaxValue;
+            int visited = 0;
+
+            void Search(int idx, int usedMask)
+            {
+                if (++visited > 4096) return;
+                if (idx == k)
+                {
+                    int minF = 99, maxF = 0, minS = 99, maxS = 0, frettedCount = 0;
+                    double sumF = 0, strDiff = 0, monoPen = 0;
+                    for (int i = 0; i < k; i++)
+                    {
+                        int s = chosen[i].s, f = chosen[i].f;
+                        if (s < minS) minS = s;
+                        if (s > maxS) maxS = s;
+                        if (f > 0) { if (f < minF) minF = f; if (f > maxF) maxF = f; frettedCount++; }
+                        sumF += f;
+                        strDiff += Math.Abs(s - origS[i]);
+                        for (int j = i + 1; j < k; j++)
+                        {
+                            if ((midis[i] < midis[j] && chosen[i].s < chosen[j].s) ||
+                                (midis[i] > midis[j] && chosen[i].s > chosen[j].s))
+                                monoPen += 3.0;
+                        }
+                    }
+                    int span = frettedCount > 0 ? maxF - minF : 0;
+                    double spanCost = span <= 3 ? span * 0.35 : span == 4 ? 2.0 : 2.0 + 9.0 * (span - 3);
+                    int gaps = Math.Max(0, (maxS - minS + 1) - k);
+                    double gapCost = gaps > origGaps ? 1.6 * (gaps - origGaps) : 0.0;
+                    double handCost = handFret >= 0 && frettedCount > 0 ? 0.45 * Math.Abs(minF - handFret) : 0.0;
+                    double highCost = maxF > 17 ? (maxF - 17) * 2.5 : 0.0;
+                    double cost = spanCost + gapCost + monoPen + handCost + highCost + 0.12 * (sumF / k) + (chordOct == 0 ? 0.4 : 0.08) * strDiff;
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        Array.Copy(chosen, best, k);
+                    }
+                    return;
+                }
+                foreach (var c in cands[idx])
+                {
+                    int bit = 1 << c.s;
+                    if ((usedMask & bit) != 0) continue;
+                    chosen[idx] = c;
+                    Search(idx + 1, usedMask | bit);
+                }
+            }
+
+            Search(0, used);
+
+            for (int i = 0; i < k; i++)
+            {
+                var n = notes[i];
+                n.Midi = midis[i];
+                if (bestCost < double.MaxValue)
+                {
+                    n.String = best[i].s;
+                    n.Fret = best[i].f;
+                }
+                else
+                {
+                    RemapSingle(n, myTuning, myMin, myMax, handFret, used);
+                    used |= 1 << n.String;
+                }
+            }
+        }
+
         /// <summary>Easier version of a track. level 1: chords in open shapes; level 2: only the lowest note of each chord.</summary>
         public static STrack SimplifyTrack(STrack td, int level)
         {

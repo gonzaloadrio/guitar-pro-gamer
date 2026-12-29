@@ -28,7 +28,7 @@ Conserva cada canción convertida en su propia carpeta junto con el audio, la po
 ### Paquetes de Rocksmith (.psarc)
 
 1. Abre **Biblioteca → + Añadir canciones → Importar canciones .psarc** y pulsa **+ Añadir archivos**. Para una carpeta completa, usa **Biblioteca → Gestionar → Convertir una carpeta…** o arrástrala a la ventana. Arrastrar una carpeta siempre abre el conversor de Rocksmith.
-2. Marca **Convertir también el audio** para incluir el acompañamiento. El conversor busca `vgmstream-cli` mediante `sh`. En Windows, ambos deben estar en el `PATH` para extraer el audio. Con `ffmpeg`, la aplicación lo comprime en Ogg. Sin él, conserva un WAV más grande. Puedes convertir solo las notas sin instalar estas herramientas.
+2. Marca **Convertir también el audio** para incluir el acompañamiento. El audio Wwise Vorbis `.wem` se reempaqueta directamente a `.ogg` con el decodificador C# integrado (`Ww2Ogg.Core`) sin necesidad de binarios externos. `vgmstream-cli` y `ffmpeg` solo se usan como respaldo opcional para archivos `.wem` que no sean Vorbis (se buscan de forma nativa en `PATH`, la carpeta de la app y, en Windows, `WinGet\Links`). Puedes convertir solo las notas desactivando la casilla.
 3. Pulsa **▶ Convertir**, espera a que termine la cola y vuelve a **Biblioteca → Filtros → Jugables** para encontrar la canción.
 
 El conversor admite paquetes de una canción con arreglos de guitarra o bajo en XML o SNG. No admite archivos con varias canciones como `songs.psarc`. **Filtros → Sin convertir** muestra los paquetes de la carpeta de canciones y, en Linux, los de la carpeta de DLC de Steam.
@@ -79,7 +79,7 @@ Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al ar
 | `Songs/` | modelo de canción, lectores de Guitar Pro (`GpBinary`, `GpifReader`), `TrackBuilder`, acordes, catálogo, `.rsong` |
 | `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `AmpDsp` / `VstRack` (rack multi-plugin VST3 / AudioUnit con `OwnAudioVst`) / `AsioSamples` / `AsioNative` / `AsioSession` (ASIO full-duplex opcional en Win64), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (puntúa lo que tocas), utilidades de acordes |
-| `Convert/` | lector de `.psarc`, lector de arreglos y conversor de Rocksmith |
+| `Convert/` | lector de `.psarc`, lector de arreglos XML / SNG, decodificador integrado `WemDecoder` (`.wem` → `.ogg`) y conversor |
 | `Ui/` | `Main` (raíz), `Highway3D` (el mástil 3D), `HudOverlay`, `GameScreen`, menú / biblioteca / resultados, diálogos |
 | `Tests/` | `SelfTest` (lectores, DSP, ida y vuelta, conversión `.psarc`) |
 

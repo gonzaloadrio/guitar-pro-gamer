@@ -19,6 +19,70 @@ namespace GuitarProGamer
         public int OutputChannelCount;
     }
 
+    /// <summary>Godot's backing and clicks wait here. Direct guitar monitoring bypasses this queue.</summary>
+    internal sealed class AsioGameQueue
+    {
+        readonly AsioRingBuffer _frames;
+        readonly double _rate;
+        readonly int _blockSize;
+        int _remaining;
+        double _delayFrames = -1;
+        long _underruns;
+
+        public int TargetFill { get; }
+        public int MaxFill { get; }
+        public int Available => _frames.Available;
+        public bool Primed => Volatile.Read(ref _delayFrames) >= 0;
+        public long Underruns => Interlocked.Read(ref _underruns);
+
+        public AsioGameQueue(double rate, int blockSize)
+        {
+            _rate = rate;
+            _blockSize = blockSize;
+            TargetFill = Math.Max(blockSize * 4, (int)Math.Round(rate * 0.025));
+            MaxFill = Math.Max(TargetFill * 3, (int)Math.Round(rate * 0.095));
+            _frames = new AsioRingBuffer(Math.Max(32768, MaxFill));
+        }
+
+        public double LatencySeconds
+        {
+            get
+            {
+                double delay = Volatile.Read(ref _delayFrames);
+                // While priming, predict whole callbacks skipped before the first block plays.
+                if (delay < 0) delay = (TargetFill - 1) / _blockSize * _blockSize;
+                return delay / _rate;
+            }
+        }
+
+        public void WriteStereo(Vector2[] frames, int count) => _frames.WriteStereo(frames, count);
+
+        public int Read(Vector2[] block)
+        {
+            int available = _frames.Available;
+            double delay = Volatile.Read(ref _delayFrames);
+            if (delay < 0 && available < TargetFill) return 0;
+
+            int n = _frames.Read(block, Math.Min(available, _blockSize));
+            if (n < _blockSize)
+            {
+                Volatile.Write(ref _delayFrames, -1);
+                Interlocked.Increment(ref _underruns);
+            }
+            else if (available > _remaining)
+            {
+                // Sample only on fresh batches. Between Godot frames the queue drains in
+                // steps, but the sound does not speed up. This block is already in ASIO.
+                int queued = available - n;
+                int fresh = available - _remaining;
+                double weight = fresh / (0.2 * _rate + fresh);
+                Volatile.Write(ref _delayFrames, delay < 0 ? queued : delay + weight * (queued - delay));
+            }
+            _remaining = available - n;
+            return n;
+        }
+    }
+
     /// <summary>Manages an ASIO driver on a dedicated STA thread with a Win32 message pump.</summary>
     public sealed class AsioSession : IDisposable
     {
@@ -32,13 +96,11 @@ namespace GuitarProGamer
 
         readonly AsioRingBuffer _ring = new(32768);
         readonly AsioRingBuffer _outRing = new(32768);
-        readonly AsioRingBuffer _gameOutRing = new(32768);
+        volatile AsioGameQueue _gameOutRing;
         readonly Vector2[] _resampleScratch = new Vector2[8192];
         readonly ConcurrentQueue<Action> _commands = new();
         double _resamplePos;
         Vector2 _lastGameFrame;
-        int _gamePrimed;
-        long _gameUnderruns;
         GCLatencyMode _prevGcMode;
         bool _gcModeChanged;
 
@@ -93,10 +155,8 @@ namespace GuitarProGamer
         public int OutputLatencyFrames => Volatile.Read(ref _outputLatency);
         public double SampleRate => Volatile.Read(ref _sampleRate);
         public long DroppedFrames => _ring.Dropped;
-        public long GameUnderruns => Interlocked.Read(ref _gameUnderruns);
-
-        static int GameTargetFill(double sr, int bufSize) => Math.Max(bufSize * 4, (int)Math.Round(sr * 0.025));
-        static int GameMaxFill(double sr, int bufSize) => Math.Max(GameTargetFill(sr, bufSize) * 3, (int)Math.Round(sr * 0.095));
+        public long GameUnderruns => _gameOutRing?.Underruns ?? 0;
+        public double GameOutputLatencySeconds => OutputLatencySeconds + (_gameOutRing?.LatencySeconds ?? 0);
 
         public double InputLatencySeconds
         {
@@ -136,11 +196,8 @@ namespace GuitarProGamer
 
             _ring.Clear();
             _outRing.Clear();
-            _gameOutRing.Clear();
             _resamplePos = 0.0;
             _lastGameFrame = Vector2.Zero;
-            Volatile.Write(ref _gamePrimed, 0);
-            Interlocked.Exchange(ref _gameUnderruns, 0);
             _duplexProcess = duplexProcess;
             _resetRequested = 0;
             _latenciesChanged = 0;
@@ -427,6 +484,7 @@ namespace GuitarProGamer
             _outFloat = new float[outCount][];
             _outZero = new byte[outCount][];
             _gameMixBuf = outCount > 0 ? new Vector2[bufSize] : Array.Empty<Vector2>();
+            _gameOutRing = outCount > 0 ? new AsioGameQueue(SampleRate, bufSize) : null;
             for (int j = 0; j < outCount; j++)
             {
                 var bi = Marshal.PtrToStructure<AsioBufferInfo>(IntPtr.Add(_bufferInfosPtr, (inCount + j) * infoSize));
@@ -483,6 +541,7 @@ namespace GuitarProGamer
             _inBufInfos = Array.Empty<AsioBufferInfo>();
             _outBufInfos = Array.Empty<AsioBufferInfo>();
             _hasOutputBuffers = false;
+            _gameOutRing = null;
         }
 
         void OnBufferSwitch(int doubleBufferIndex, int directProcess)
@@ -523,23 +582,15 @@ namespace GuitarProGamer
                         Array.Clear(_outFloat[j], 0, bufSize);
                 }
 
-                int gm = 0;
-                if (Volatile.Read(ref _gamePrimed) == 0 && _gameOutRing.Available >= GameTargetFill(_sampleRate, bufSize))
-                    Volatile.Write(ref _gamePrimed, 1);
-                if (Volatile.Read(ref _gamePrimed) != 0)
+                int gm = _gameOutRing.Read(_gameMixBuf);
+                if (gm > 0 && gm < bufSize)
                 {
-                    gm = _gameOutRing.Read(_gameMixBuf, bufSize);
-                    if (gm < bufSize)
+                    int fade = Math.Min(gm, 32);
+                    for (int i = 0; i < fade; i++)
                     {
-                        int fade = Math.Min(gm, 32);
-                        for (int i = 0; i < fade; i++)
-                        {
-                            float g = (fade - 1 - i) / (float)Math.Max(fade, 1);
-                            int idx = gm - fade + i;
-                            _gameMixBuf[idx] = new Vector2(_gameMixBuf[idx].X * g, _gameMixBuf[idx].Y * g);
-                        }
-                        Volatile.Write(ref _gamePrimed, 0);
-                        Interlocked.Increment(ref _gameUnderruns);
+                        float g = (fade - 1 - i) / (float)Math.Max(fade, 1);
+                        int idx = gm - fade + i;
+                        _gameMixBuf[idx] = new Vector2(_gameMixBuf[idx].X * g, _gameMixBuf[idx].Y * g);
                     }
                 }
                 if (gm > 0)
@@ -637,15 +688,15 @@ namespace GuitarProGamer
 
         public void WriteGameAudio(Vector2[] frames, int count, double srcRate)
         {
-            if (frames == null || count <= 0 || !_hasOutputBuffers || !Running) return;
+            var queue = _gameOutRing;
+            if (frames == null || count <= 0 || queue == null || !Running) return;
             double dstRate = SampleRate;
             if (dstRate <= 0) return;
             if (srcRate <= 0) srcRate = dstRate;
 
-            int bufSize = BufferSize;
-            int avail = _gameOutRing.Available;
-            int targetFill = GameTargetFill(dstRate, bufSize);
-            int maxFill = GameMaxFill(dstRate, bufSize);
+            int avail = queue.Available;
+            int targetFill = queue.TargetFill;
+            int maxFill = queue.MaxFill;
             if (avail >= maxFill)
             {
                 _lastGameFrame = frames[count - 1];
@@ -654,7 +705,7 @@ namespace GuitarProGamer
             }
 
             double errRatio = (avail - targetFill) / (double)Math.Max(targetFill, 1);
-            double driftCorr = Volatile.Read(ref _gamePrimed) != 0 ? Math.Clamp(errRatio * 0.0015, -0.003, 0.003) : 0.0;
+            double driftCorr = queue.Primed ? Math.Clamp(errRatio * 0.0015, -0.003, 0.003) : 0.0;
             int room = maxFill - avail;
 
             if (Math.Abs(srcRate - dstRate) < 1.0 && Math.Abs(driftCorr) < 1e-5)
@@ -667,14 +718,14 @@ namespace GuitarProGamer
                     {
                         int chunk = Math.Min(toWrite, _resampleScratch.Length);
                         Array.Copy(frames, offset, _resampleScratch, 0, chunk);
-                        _gameOutRing.WriteStereo(_resampleScratch, chunk);
+                        queue.WriteStereo(_resampleScratch, chunk);
                         offset += chunk;
                         toWrite -= chunk;
                     }
                 }
                 else
                 {
-                    _gameOutRing.WriteStereo(frames, toWrite);
+                    queue.WriteStereo(frames, toWrite);
                 }
                 _lastGameFrame = frames[count - 1];
                 _resamplePos = 0.0;
@@ -696,7 +747,7 @@ namespace GuitarProGamer
                 if (outN == maxOut)
                 {
                     int w = Math.Min(outN, room);
-                    _gameOutRing.WriteStereo(_resampleScratch, w);
+                    queue.WriteStereo(_resampleScratch, w);
                     room -= w;
                     outN = 0;
                 }
@@ -704,7 +755,7 @@ namespace GuitarProGamer
             if (outN > 0 && room > 0)
             {
                 int w = Math.Min(outN, room);
-                _gameOutRing.WriteStereo(_resampleScratch, w);
+                queue.WriteStereo(_resampleScratch, w);
             }
             _resamplePos = pos - count;
             if (_resamplePos < -1.0) _resamplePos = -1.0;
@@ -747,11 +798,8 @@ namespace GuitarProGamer
             _duplexProcess = null;
             _ring.Clear();
             _outRing.Clear();
-            _gameOutRing.Clear();
             _resamplePos = 0.0;
             _lastGameFrame = Vector2.Zero;
-            Volatile.Write(ref _gamePrimed, 0);
-            Interlocked.Exchange(ref _gameUnderruns, 0);
             if (_gcModeChanged)
             {
                 GCSettings.LatencyMode = _prevGcMode;

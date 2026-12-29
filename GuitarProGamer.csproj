@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="OwnAudioVst" Version="2.2.1" />
+    <PackageReference Include="Ww2Ogg.Core" Version="1.0.0" />
   </ItemGroup>
 </Project>

@@ -663,7 +663,7 @@ namespace GuitarProGamer
         {
             if (Soloing)
             {
-                double t = app.Audio.Backing.GetPlaybackPosition() + AudioServer.GetTimeSinceLastMix() - AudioServer.GetOutputLatency();
+                double t = app.Audio.Backing.GetPlaybackPosition() + AudioServer.GetTimeSinceLastMix() - app.Eng.OutputLatency();
                 Stop();
                 _offset.Value = Math.Round(Math.Max(t, 0.0), 3);
                 Msg(I18n.F("Bar 1 marked at %.2f s. Listen with the metronome and fine-tune with the ± buttons.", t));

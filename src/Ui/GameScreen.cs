@@ -28,7 +28,7 @@ namespace GuitarProGamer
 			Cfg.Set("mode", SelectedMode, false);
 			ApplyOpts();
 		}
-		public Control WarnRow; public Button WarnBtn; Action _warnAction;
+		public Control WarnRow; public Button WarnBtn, WarnBtn2; Action _warnAction, _warnAction2;
 		public MeterBar Meter; public SpectroView Spectro; public Control BackingCol;
 		readonly Dictionary<string, CheckBox> _checks = new();
 		string _playIcon = "";
@@ -109,7 +109,9 @@ namespace GuitarProGamer
 			var wr = new HBoxContainer(); wr.AddThemeConstantOverride("separation", 12);
 			WarnLbl = UiSkin.Lbl("", 14, UiSkin.Text); WarnLbl.SizeFlagsHorizontal = SizeFlags.ExpandFill; WarnLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 			WarnBtn = UiSkin.Btn("", () => _warnAction?.Invoke());
-			wr.AddChild(WarnLbl); wr.AddChild(WarnBtn);
+			WarnBtn2 = UiSkin.Btn("", () => _warnAction2?.Invoke());
+			WarnBtn2.Visible = false;
+			wr.AddChild(WarnLbl); wr.AddChild(WarnBtn); wr.AddChild(WarnBtn2);
 			WarnRow.AddChild(wr);
 			top.AddChild(WarnRow);
 
@@ -306,6 +308,7 @@ namespace GuitarProGamer
 		}
 
 		public bool Immersive => _immersive;
+		public float BottomTop => _bottom != null && _bottom.Visible ? _bottom.Position.Y : Size.Y;
 
 		public void SetStrip(bool on) { Spectro.Visible = on; }
 
@@ -344,7 +347,7 @@ namespace GuitarProGamer
 		public void CelebrateChord(int idx) => ChordPanelView?.Celebrate(idx);
 		public void RefreshTimeline() => Timeline?.QueueRedraw();
 
-		public void SetWarning(List<string> texts, string btnText, Action btnAction, bool good = false)
+		public void SetWarning(List<string> texts, string btnText, Action btnAction, bool good = false, string btn2Text = "", Action btn2Action = null)
 		{
 			((PanelContainer)WarnRow).AddThemeStyleboxOverride("panel", good ? UiSkin.Box(new Color(0.03f, 0.25f, 0.1f, 0.92f), UiSkin.Green, 10, 1) : UiSkin.Box(new Color(0.35f, 0.2f, 0.02f, 0.92f), UiSkin.Orange, 10, 1));
 			WarnRow.Visible = texts.Count > 0;
@@ -354,6 +357,9 @@ namespace GuitarProGamer
 			WarnBtn.Visible = btnText != "";
 			WarnBtn.Text = btnText;
 			_warnAction = btnAction;
+			WarnBtn2.Visible = btn2Text != "";
+			WarnBtn2.Text = btn2Text;
+			_warnAction2 = btn2Action;
 		}
 
 		/// <summary>Per-frame refresh of the widgets (called by Main).</summary>
