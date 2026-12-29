@@ -676,6 +676,47 @@ namespace GuitarProGamer
                 "E std open E5 remaps to Drop D (6:2, 5:2, 4:2) at exact same pitch");
 
             Check(ReferenceEquals(TrackBuilder.AdaptToTuning(stdTr, std6to1), stdTr), "matching tuning returns original track");
+
+            var techniques = new STrack
+            {
+                Tuning = dropDTr.Tuning, Measures = { new SMeasure() },
+                Events =
+                {
+                    new SEvent { Notes = { new SNote(4, 0, 50) } },
+                    new SEvent { Notes = { new SNote(6, 0, 38), new SNote(4, 0, 50, NoteKind.Tie) } },
+                    new SEvent { Notes = { new SNote(6, 0, 38), new SNote(5, 0, 45), new SNote(4, 0, 50, NoteKind.Tie) } },
+                    new SEvent { Notes = { new SNote(6, 5, 43) { Tech = Tech.Harmonic, Shift = 19 } } },
+                    new SEvent { Notes = { new SNote(4, 7, 57) { Tech = Tech.Harmonic, Shift = 12 } } },
+                    new SEvent { Notes = { new SNote(6, 0, 38) { Tech = Tech.Slide, SlideTo = 2 } } },
+                    new SEvent { Notes = { new SNote(6, 2, 40) { Tech = Tech.Linked } } },
+                    new SEvent { Notes = { new SNote(6, 5, 43) { Tech = Tech.Slide, SlideTo = 7 } } },
+                    new SEvent { Notes = { new SNote(6, 7, 45) { Tech = Tech.Linked } } },
+                    new SEvent { Notes = { new SNote(6, 3, 41) { Tech = Tech.Slide, SlideTo = 20 } } },
+                    new SEvent { Notes = { new SNote(6, 20, 58) { Tech = Tech.Linked } } }
+                }
+            };
+            var mapped = TrackBuilder.AdaptToTuning(techniques, std6to1).Events;
+            var held = mapped[1].Notes[1];
+            Check(held.String == mapped[0].Notes[0].String && held.String != mapped[1].Notes[0].String &&
+                held.Midi == 50 && mapped[1].Notes[0].Midi == 50, "adaptation reserves tied strings before new attacks");
+            Check(mapped[2].Notes.Select(n => n.String).Distinct().Count() == 3 &&
+                mapped[2].Notes[2].String == held.String && mapped[2].Notes.Select(n => n.Midi).SequenceEqual(new[] { 50, 57, 50 }),
+                "chord voicing respects held strings");
+            var harmonic = mapped[3].Notes[0];
+            Check(harmonic.Target == 62 && harmonic.Midi == Chords.GuitarStd[harmonic.String - 1] + harmonic.Fret &&
+                (harmonic.Tech.HasFlag(Tech.Harmonic) ? Technique.HarmonicShift(harmonic.Fret) : 0) == harmonic.Shift,
+                "moved harmonic has a playable sounding pitch");
+            Check(mapped[4].Notes[0].Target == 69 && mapped[4].Notes[0].Tech.HasFlag(Tech.Harmonic),
+                "unchanged harmonic stays a harmonic");
+            Check(mapped[5].Notes[0].SlideTo == -1 && !mapped[5].Notes[0].Tech.HasFlag(Tech.Slide) &&
+                mapped[6].Notes[0].Midi == 40 && !mapped[6].NoPick, "octave boundary removes an impossible slide and its link");
+            Check(mapped[7].Notes[0].SlideTo == mapped[8].Notes[0].Fret &&
+                mapped[7].Notes[0].String == mapped[8].Notes[0].String && mapped[8].NoPick,
+                "playable slide ends at the actual linked note");
+            Check(techniques.Events[5].Notes[0].SlideTo == 2 && techniques.Events[6].NoPick,
+                "adaptation does not edit the source slide");
+            Check(mapped[9].Notes[0].SlideTo == 18 && mapped[10].Notes[0].String == 6 &&
+                mapped[10].Notes[0].Fret == 18 && mapped[10].NoPick, "long slide takes priority over an easier hand position");
         }
 
         void LiveMonitorChecks()
