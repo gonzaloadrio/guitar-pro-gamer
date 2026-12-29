@@ -89,6 +89,43 @@ namespace GuitarProGamer
                 if (System.IO.Directory.Exists(converted)) System.IO.Directory.Delete(converted);
                 System.IO.Directory.Delete(dir);
             }
+
+            string toolDir = System.IO.Directory.CreateTempSubdirectory("gpg-tools-").FullName;
+            try
+            {
+                string[] winExts = { ".exe", ".cmd", ".bat", ".com" };
+                string vgmCli = toolDir.PathJoin("vgmstream-cli.exe");
+                string vgm123 = toolDir.PathJoin("vgmstream123.exe");
+                System.IO.File.WriteAllText(vgm123, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgm123), StringComparison.OrdinalIgnoreCase),
+                    "tool finder falls back to second candidate");
+                System.IO.File.WriteAllText(vgmCli, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgmCli), StringComparison.OrdinalIgnoreCase),
+                    "tool finder prefers first candidate with Windows extension");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "nonexistent-tool") == "",
+                    "tool finder returns empty string when missing");
+            }
+            finally
+            {
+                System.IO.Directory.Delete(toolDir, true);
+            }
+
+            Check(Ww2Ogg.Core.CodebookLibrary.AoTuV != null && Ww2Ogg.Core.CodebookLibrary.Default != null,
+                "Ww2Ogg.Core embedded codebooks load");
+            string badOgg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"gpg-bad-{Guid.NewGuid():N}.ogg");
+            try
+            {
+                using var badWem = new System.IO.MemoryStream(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+                bool ok = WemDecoder.TryConvertToOgg(badWem, badOgg, out string wemErr);
+                Check(!ok && !string.IsNullOrEmpty(wemErr) && !System.IO.File.Exists(badOgg),
+                    "WemDecoder rejects invalid input cleanly");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(badOgg)) System.IO.File.Delete(badOgg); } catch { }
+            }
         }
 
         void SongFolderChecks()
@@ -555,6 +592,108 @@ namespace GuitarProGamer
             Check(loop.VisualPos(0) == loop.Loop.b, "last note reaches its end before the loop wraps");
         }
 
+        void LiveMonitorChecks()
+        {
+            GD.Print("== live monitor");
+            var std = Chords.GuitarStd; // 64, 59, 55, 50, 45, 40 (strings 1..6)
+
+            var (m440, c440) = LiveMonitor.FreqToMidi(440.0);
+            Check(m440 == 69 && Math.Abs(c440) < 0.01, "FreqToMidi A440 = MIDI 69");
+            double a444 = 440.0 * Math.Pow(2.0, 25.0 / 1200.0);
+            var (mDet, cDet) = LiveMonitor.FreqToMidi(a444, 25.0);
+            Check(mDet == 69 && Math.Abs(cDet) < 0.05, "FreqToMidi respects detuned recording");
+
+            var t3_7 = new System.Collections.Generic.List<SNote> { new(3, 7, 62) };
+            Check(LiveMonitor.TryResolvePosition(62, std, t3_7, 7, 7, 0, 0, out int s, out int f, out bool on)
+                && s == 3 && f == 7 && on, "exact target match anchors on (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(61, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 6 && !on, "1 fret flat stays on target string (3, 6)");
+            Check(LiveMonitor.TryResolvePosition(63, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 8 && !on, "1 fret sharp stays on target string (3, 8)");
+            Check(LiveMonitor.TryResolvePosition(57, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "adjacent string at same fret anchors on (4, 7)");
+            Check(LiveMonitor.TryResolvePosition(66, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 2 && f == 7 && !on, "adjacent higher string at same fret anchors on (2, 7)");
+
+            var t5_0 = new System.Collections.Generic.List<SNote> { new(5, 0, 45) };
+            Check(LiveMonitor.TryResolvePosition(50, std, t5_0, 3, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 0 && !on, "wrong open string anchors on (4, 0) rather than (5, 5)");
+
+            var tBend = new System.Collections.Generic.List<SNote> { new(3, 7, 62) { Bend = 2.0 } };
+            Check(LiveMonitor.TryResolvePosition(63, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "mid-bend stays anchored on fretted position (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(64, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "full-bend target stays anchored on (3, 7)");
+
+            var capo2 = std.Select(m => m + 2).ToArray();
+            var tCapo = new System.Collections.Generic.List<SNote> { new(5, 2, 49) };
+            Check(LiveMonitor.TryResolvePosition(49, capo2, tCapo, 3, 7, 0, 0, out s, out f, out on)
+                && s == 5 && f == 2 && on, "capo tuning maps fret relative to capo");
+
+            Check(LiveMonitor.TryResolvePosition(57, std, null, 7, 7, 4, 5, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "free play prefers previous string in visible window");
+
+            Check(!LiveMonitor.TryResolvePosition(30, std, null, 4, 7, 0, 0, out s, out f, out on),
+                "out-of-range low pitch returns false");
+
+            double[] emFreqs = { 82.41, 123.47, 164.81, 196.00, 246.94, 329.63 };
+            bool[] e2HarmOnly = { true, false, true, false, true, true };
+            Check(!LiveMonitor.IsPolyphonicChord(82.41, emFreqs, e2HarmOnly, out _),
+                "single low E harmonics not mistaken for full Em chord");
+            bool[] emStrum = { true, true, true, true, true, true };
+            Check(LiveMonitor.IsPolyphonicChord(82.41, emFreqs, emStrum, out int matched) && matched == 6,
+                "strummed Em recognized as polyphonic chord");
+            Check(LiveMonitor.IsPolyphonicChord(0.0, emFreqs, new[] { true, true, false, false, false, false }, out matched) && matched == 2,
+                "unpitched YIN with >=2 chord notes recognized as polyphonic");
+
+            Check(LiveMonitor.ComputeFadeAlpha(0.10) == 1f &&
+                LiveMonitor.ComputeFadeAlpha(0.30) > 0f && LiveMonitor.ComputeFadeAlpha(0.30) < 1f &&
+                LiveMonitor.ComputeFadeAlpha(1.0) == 0f, "live fade hold and decay curve");
+
+            var ana = new Analyzer();
+            ana.Start();
+            try
+            {
+                const double sr = 48000.0;
+                var tone = new float[4096];
+                for (int i = 0; i < tone.Length; i++) tone[i] = (float)(0.25 * Math.Sin(2 * Math.PI * 220.0 * i / sr));
+                ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = tone, YinLength = tone.Length, Fs = sr, Gate = 0.004 });
+                AnalysisResult r = null;
+                for (int t = 0; t < 100 && r == null; t++) { System.Threading.Thread.Sleep(5); r = ana.Take("live"); }
+                Check(r != null && !r.Quiet && Math.Abs(r.F - 220.0) < 2.0 && r.Rms > 0.1,
+                    $"analyzer live single note at {sr} Hz (F={r?.F:F1})");
+
+                void CheckLiveChord(double rate, double[] targets, double[] signal, bool chord, string label)
+                {
+                    int length = 4096 * Dsp.SpectrumDecimation(rate);
+                    var samples = System.Buffers.ArrayPool<float>.Shared.Rent(length + 1);
+                    // An oversized rented array must never contribute its unused tail.
+                    Array.Clear(samples);
+                    for (int i = 0; i < length; i++)
+                        foreach (double f in signal)
+                            samples[i] += (float)(0.05 * Math.Sin(2 * Math.PI * f * i / rate));
+                    ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = samples, Length = length, Pooled = true,
+                        YinLength = length / 2, Fs = rate, Gate = 0.004, Freqs = targets.ToList() });
+                    AnalysisResult result = null;
+                    for (int t = 0; t < 100 && result == null; t++) { System.Threading.Thread.Sleep(5); result = ana.Take("live"); }
+                    Check(result?.Heard != null && !result.Quiet && result.Heard.All(b => b) &&
+                        LiveMonitor.IsPolyphonicChord(result.F, targets, result.Heard, out _) == chord,
+                        $"analyzer live {label} at {rate} Hz (YIN={result?.F:F1})");
+                }
+
+                double[] a5 = { 110.0, 164.81, 220.0 };
+                double[] harmonics = { 82.41, 164.82, 247.23, 329.64 };
+                foreach (double rate in new[] { 44100.0, 48000.0, 96000.0, 192000.0 })
+                {
+                    CheckLiveChord(rate, emFreqs, emFreqs, true, "Em");
+                    CheckLiveChord(rate, a5, a5, true, "A5");
+                    CheckLiveChord(rate, a5, new[] { 55.0, 110.0, 165.0, 220.0 }, false, "low A with harmonics");
+                    CheckLiveChord(rate, harmonics, harmonics, false, "single E with harmonics");
+                }
+            }
+            finally { ana.Stop(); }
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -707,6 +846,7 @@ namespace GuitarProGamer
             TuningChecks();
             NavChecks();
             AsioChecks();
+            LiveMonitorChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();

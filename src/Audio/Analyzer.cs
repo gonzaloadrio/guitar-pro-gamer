@@ -8,15 +8,15 @@ namespace GuitarProGamer
 {
     public class AnalysisJob
     {
-        public string Id = "", Kind = "pitch";       // pitch | chord
-        public float[] X; public int Length = -1; public bool Pooled; public double Fs;
+        public string Id = "", Kind = "pitch";       // pitch | chord | live
+        public float[] X; public int Length = -1, YinLength = -1; public bool Pooled; public double Fs;
         public double Gate;                          // 0 = no filter
         public List<double> Freqs = new(); public List<int> Midis = new(); public List<(int s, int midi)> Unplayed = new();
     }
 
     public class AnalysisResult
     {
-        public bool Quiet, Ok; public double F; public List<int> Extras = new();
+        public bool Quiet, Ok; public double F, Rms; public List<int> Extras = new(); public bool[] Heard;
     }
 
     /// <summary>Analysis thread: computes the pitch (YIN) and the spectrum without blocking the drawing.</summary>
@@ -101,7 +101,36 @@ namespace GuitarProGamer
                 try
                 {
                     var span = job.Length >= 0 ? job.X.AsSpan(0, Math.Min(job.Length, job.X.Length)) : job.X.AsSpan();
-                    if (job.Gate > 0 && PeakRms(span) < job.Gate)
+                    if (job.Kind == "live")
+                    {
+                        int tailLen = Math.Min(span.Length, Math.Max(512, (int)Math.Round(job.Fs * 0.04)));
+                        res.Rms = TailRms(span[^tailLen..]);
+                        if (job.Gate > 0 && res.Rms < job.Gate * 0.75)
+                        {
+                            res.Quiet = true;
+                            res.F = 0.0;
+                        }
+                        else
+                        {
+                            int yinLen = job.YinLength > 0 ? Math.Min(span.Length, job.YinLength) : span.Length;
+                            res.F = Dsp.Yin(span[^yinLen..], job.Fs);
+                            if (job.Freqs != null && job.Freqs.Count >= 2)
+                            {
+                                var sp = Dsp.ComputeSpectrumInto(span, job.Fs, ref _specMag);
+                                var heard = new bool[job.Freqs.Count];
+                                for (int i = 0; i < job.Freqs.Count; i++)
+                                    heard[i] = Dsp.NoteHeard(sp, job.Freqs[i]);
+                                // A root and fifth can give YIN a common period an octave
+                                // below the root. Only reject that pitch if it is absent
+                                // from the spectrum and both components actually sound.
+                                if (res.F > 0 && !Dsp.NoteHeard(sp, res.F) &&
+                                    Dsp.NoteHeard(sp, 2 * res.F) && Dsp.NoteHeard(sp, 3 * res.F))
+                                    res.F *= 2;
+                                res.Heard = heard;
+                            }
+                        }
+                    }
+                    else if (job.Gate > 0 && PeakRms(span) < job.Gate)
                     {
                         res.Quiet = true;          // below the minimum level to count: noise
                         if (job.Kind == "pitch") res.F = 0.0; else { res.Ok = false; res.Extras = new(); }
@@ -138,6 +167,14 @@ namespace GuitarProGamer
                 best = Math.Max(best, Math.Sqrt(sq / n));
             }
             return best;
+        }
+
+        static double TailRms(ReadOnlySpan<float> x)
+        {
+            if (x.IsEmpty) return 0;
+            double sq = 0;
+            foreach (float v in x) sq += v * v;
+            return Math.Sqrt(sq / x.Length);
         }
     }
 }

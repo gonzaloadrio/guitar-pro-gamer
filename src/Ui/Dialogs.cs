@@ -237,6 +237,7 @@ namespace GuitarProGamer
             aids.AddChild(Check("Raise the speed when a pass is 90 % or better", "auto_speed", false));
             aids.AddChild(Check("Hide the controls while playing", "immersive", true));
             aids.AddChild(Check("Show the fret number on the notes", "note_numbers", true));
+            aids.AddChild(Check("Show what you are playing on the fretboard", "live_note", true, v => { if (!v) app.Live?.Clear(); }));
             _order = Option(new[] { "Thick string on top", "Thin string on top" }, Cfg.GetB("thick_top", true) ? 0 : 1, i => { Cfg.Set("thick_top", i == 0); app.Game.ApplyOpts(); });
             Body.AddChild(Labeled("String order", _order));
             _colors = Option(new[] { "Colors: classic", "Colors: alternative" }, Cfg.GetS("colors", "a") == "a" ? 0 : 1, i => { Cfg.Set("colors", i == 0 ? "a" : "b"); app.Game.ApplyOpts(); });

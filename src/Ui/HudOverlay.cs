@@ -7,6 +7,7 @@ namespace GuitarProGamer
     public partial class HudOverlay : Control
     {
         readonly Main app;
+        readonly StyleBoxFlat _liveBox = UiSkin.Box(new Color("#071022dc"), UiSkin.Accent, 12, 2, Vector4.Zero);
         public HudOverlay(Main a) { app = a; MouseFilter = MouseFilterEnum.Ignore; }
 
         Font F => UiSkin.MainFont;
@@ -127,6 +128,110 @@ namespace GuitarProGamer
                 DrawMultilineString(F, new(x, y), hint, align, width, immersive ? 22 : 18, 3, UiSkin.Gold);
         }
 
+        void DrawLivePill(bool immersive)
+        {
+            var live = app.Live?.State;
+            if (live == null || !live.Active || live.Alpha <= 0.01f) return;
+            float a = live.Alpha;
+            const float pw = 256f, ph = 60f;
+            float px = 28f;
+            float py = immersive ? Size.Y - ph - 22f : app.Game.BottomTop - ph - 12f;
+            if (!immersive && app.Game.ChordPanelView != null && app.Game.ChordPanelView.Visible)
+            {
+                float cpBottom = app.Game.ChordPanelView.Position.Y + app.Game.ChordPanelView.Size.Y;
+                if (py < cpBottom + 8f)
+                    px = app.Game.ChordPanelView.Position.X + app.Game.ChordPanelView.Size.X + 14f;
+            }
+            var rect = new Rect2(px, py, pw, ph);
+            Color StrCol(int s) => Chords.StringColors[app.Highway?.Colors ?? "a"].TryGetValue(s, out var sc) ? sc : UiSkin.Cyan;
+            Color accent = live.OnTarget
+                ? UiSkin.Green
+                : (live.TargetString > 0 || live.IsChord)
+                    ? UiSkin.Orange.Lerp(UiSkin.Gold, 0.35f)
+                    : (live.Markers.Count > 0 ? StrCol(live.Markers[0].String).Lerp(UiSkin.Cyan, 0.3f) : UiSkin.Accent);
+
+            _liveBox.BgColor = new Color(0.028f, 0.062f, 0.135f, 0.88f * a);
+            _liveBox.BorderColor = new Color(accent, 0.85f * a);
+            DrawStyleBox(_liveBox, rect);
+
+            string mainTxt = live.IsChord
+                ? (live.ChordName != "" ? live.ChordName : I18n.T("Chord"))
+                : Chords.MidiName(live.Midi);
+            int mainSize = mainTxt.Length <= 3 ? 28 : mainTxt.Length == 4 ? 24 : 20;
+            var mainColor = new Color(accent.Lightened(0.25f), a);
+            DrawStringOutline(UiSkin.TitleFont, new Vector2(px + 12f, py + 39f), mainTxt, HorizontalAlignment.Center, 84f, mainSize, 4, new Color(0, 0, 0, 0.8f * a));
+            DrawString(UiSkin.TitleFont, new Vector2(px + 12f, py + 39f), mainTxt, HorizontalAlignment.Center, 84f, mainSize, mainColor);
+
+            float rx = px + 104f, rw = pw - 116f;
+            if (live.IsChord)
+            {
+                string sub = live.ChordMatched >= live.ChordTotal
+                    ? I18n.F("%d/%d strings ✔", live.ChordMatched, live.ChordTotal)
+                    : I18n.F("%d/%d strings", live.ChordMatched, live.ChordTotal);
+                Text(sub, new Vector2(rx, py + 24f), 15, new Color(UiSkin.Text, a), rw, HorizontalAlignment.Left, 2);
+                float frac = live.ChordTotal > 0 ? Math.Clamp((float)live.ChordMatched / live.ChordTotal, 0f, 1f) : 0f;
+                var barBg = new Rect2(rx, py + 38f, rw, 7f);
+                DrawRect(barBg, new Color(UiSkin.Border, 0.7f * a));
+                if (frac > 0f) DrawRect(new Rect2(rx, py + 38f, rw * frac, 7f), new Color(accent, 0.95f * a));
+                return;
+            }
+
+            if (live.Markers.Count > 0)
+            {
+                var m = live.Markers[0];
+                DrawCircle(new Vector2(rx + 5f, py + 19f), 4.5f, new Color(StrCol(m.String), a), antialiased: true);
+                string posTxt = m.Fret == 0 ? I18n.F("S%d · open", m.String) : I18n.F("S%d · F%d", m.String, m.Fret);
+                Text(posTxt, new Vector2(rx + 15f, py + 24f), 15, new Color(UiSkin.Text, a), rw - 15f, HorizontalAlignment.Left, 2);
+
+                if (live.TargetString > 0 && !live.OnTarget)
+                {
+                    if (m.String == live.TargetString && m.Fret != live.TargetFret)
+                    {
+                        int df = live.TargetFret - m.Fret;
+                        string hint = live.TargetFret == 0
+                            ? I18n.T("← open")
+                            : df > 0 ? I18n.F("→ +%d  (F%d)", df, live.TargetFret) : I18n.F("← %d  (F%d)", df, live.TargetFret);
+                        Text(hint, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), rw, HorizontalAlignment.Left, 2);
+                        return;
+                    }
+                    if (m.String != live.TargetString)
+                    {
+                        bool above = (app.Highway?.ThickTop ?? true) ? live.TargetString > m.String : live.TargetString < m.String;
+                        string hint = (above ? "↑ " : "↓ ") + (live.TargetFret == 0
+                            ? I18n.F("S%d · open", live.TargetString)
+                            : I18n.F("S%d · F%d", live.TargetString, live.TargetFret));
+                        Text(hint, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), rw, HorizontalAlignment.Left, 2);
+                        return;
+                    }
+                    if (live.TargetBend > 0)
+                    {
+                        double targetCents = live.TargetBend * 100.0;
+                        float prog = (float)Math.Clamp(1.0 + live.Cents / Math.Max(targetCents, 50.0), 0.0, 1.0);
+                        string bendTxt = Highway3D.BendLabel(live.TargetBend);
+                        Text(bendTxt, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), 36f, HorizontalAlignment.Left, 2);
+                        float bx = rx + 34f, bw = Math.Max(40f, rw - 34f);
+                        DrawRect(new Rect2(bx, py + 39f, bw, 6f), new Color(UiSkin.Border, 0.7f * a));
+                        if (prog > 0f) DrawRect(new Rect2(bx, py + 39f, bw * prog, 6f), new Color(UiSkin.Gold, 0.95f * a));
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                Text($"{live.Hz:0} Hz", new Vector2(rx, py + 24f), 15, new Color(UiSkin.Dim, a), rw, HorizontalAlignment.Left, 2);
+            }
+
+            // Miniature cents tuning meter (-50c .. 0 .. +50c)
+            float by = py + 41f;
+            DrawRect(new Rect2(rx, by, rw, 5f), new Color(UiSkin.Border, 0.7f * a));
+            float mid = rx + rw * 0.5f;
+            DrawLine(new Vector2(mid, by - 3f), new Vector2(mid, by + 8f), new Color(1f, 1f, 1f, 0.45f * a), 1.5f);
+            float norm = (float)Math.Clamp(live.Cents / 50.0, -1.0, 1.0);
+            float dotX = mid + norm * (rw * 0.5f - 4f);
+            Color dotCol = Math.Abs(live.Cents) <= 20.0 ? UiSkin.Green : Math.Abs(live.Cents) <= 35.0 ? UiSkin.Gold : UiSkin.Orange;
+            DrawCircle(new Vector2(dotX, by + 2.5f), 4.5f, new Color(dotCol, a), antialiased: true);
+        }
+
         public override void _Draw()
         {
             var player = app.Player; var sess = app.Sess; var tr = player.Track;
@@ -151,6 +256,7 @@ namespace GuitarProGamer
             }
             if (scored || !immersive)
                 DrawFeedback(now, immersive, y + (showCombo ? 187 : 122));
+            DrawLivePill(immersive);
 
             if (app.Game.Immersive)
             {
