@@ -261,9 +261,60 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void AsioGameTimingChecks()
+        {
+            foreach (var (rate, size, skipped) in new[] {
+                (44100, 64, 17), (48000, 64, 18), (48000, 512, 3), (48000, 1024, 3),
+                (96000, 128, 18), (192000, 256, 18) })
+            {
+                var queue = new AsioGameQueue(rate, size);
+                var input = new Vector2[size];
+                var output = new Vector2[size];
+                input[0] = Vector2.One;
+                double predicted = queue.LatencySeconds;
+                int silent = 0;
+                for (; silent <= skipped; silent++)
+                {
+                    queue.WriteStereo(input, size);
+                    input[0] = Vector2.Zero;
+                    if (queue.Read(output) != 0) break;
+                }
+                double elapsed = (double)silent * size / rate;
+                Check(silent == skipped && output[0] == Vector2.One && predicted == elapsed &&
+                    queue.LatencySeconds == elapsed, $"ASIO impulse delay at {rate} Hz / {size}: {elapsed * 1000:F2} ms");
+            }
+
+            var batched = new AsioGameQueue(48000, 64);
+            var batch = new Vector2[1600];
+            var block = new Vector2[64];
+            batched.WriteStereo(batch, batch.Length);
+            batched.Read(block);
+            double delay = batched.LatencySeconds;
+            batched.Read(block);
+            Check(delay == .032 && batched.LatencySeconds == delay, "ASIO batch overfill counted without per-callback jitter");
+            while (batched.Available > 0) batched.Read(block);
+            batched.Read(block);
+            Check(!batched.Primed && batched.Underruns == 1 && batched.LatencySeconds == .024,
+                "ASIO underrun resets the delay estimate");
+            batched.WriteStereo(batch, 1280);
+            batched.Read(block);
+            Check(batched.Primed && batched.LatencySeconds == 1216.0 / 48000, "ASIO re-prime measures the new queue");
+            batched.WriteStereo(batch, 384);
+            batched.Read(block);
+            double adjusted = batched.LatencySeconds;
+            for (int i = 0; i < 1000; i++)
+            {
+                batched.WriteStereo(batch, block.Length);
+                batched.Read(block);
+            }
+            Check(adjusted > 1216.0 / 48000 && adjusted < delay && Math.Abs(batched.LatencySeconds - delay) < .0001,
+                "ASIO delay follows a sustained queue change smoothly");
+        }
+
         void AsioChecks()
         {
             GD.Print("== asio");
+            AsioGameTimingChecks();
             var formats = new[]
             {
                 (AsioSampleType.Int16LSB, 1e-3f),

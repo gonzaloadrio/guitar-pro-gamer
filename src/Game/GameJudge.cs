@@ -15,7 +15,7 @@ namespace GuitarProGamer
         GameSession Sess => app.Sess;
         Analyzer Ana => app.Ana;
 
-        double lastOnset, waitRejected = -1.0;
+        double lastOnset, lastOnsetLatency, waitRejected = -1.0;
         readonly AttackDetector _attacks = new();
         readonly List<double> _newAttacks = new();
         float[] _scanBuf = new float[4096];
@@ -23,7 +23,7 @@ namespace GuitarProGamer
         long _scannedFrames;
         WaitJob waitJob;
         // Soft: a note that needs no pick (hammer-on, slide target…), judged by pitch alone.
-        class WaitJob { public int Idx; public double Onset, NextPoll; public bool Single, Soft, Pending; public List<SNote> Notes; public BendListen Listen; }
+        class WaitJob { public int Idx; public double Onset, Latency, NextPoll; public bool Single, Soft, Pending; public List<SNote> Notes; public BendListen Listen; }
         class Onset { public int Idx; public double Dt, Eval, Until; public bool Sent, Waiting, Soft; public BendListen Listen = new(); }
         double softRetry;
         readonly List<Onset> onsets = new();
@@ -239,10 +239,10 @@ namespace GuitarProGamer
         public void CheckLearnDeadline()
         {
             // An attack inside the window gets time for pitch/chord analysis, even at its last instant.
-            double latency = Comp();
             double onset = waitJob?.Onset ?? lastOnset;
+            double onsetLatency = waitJob?.Latency ?? lastOnsetLatency;
             double analysisUntil = 0;
-            if (onset > 0 && onset != waitRejected && Math.Abs(onset - latency - Player.ArmedTime) <= SongPlayer.LearnWindow)
+            if (onset > 0 && onset != waitRejected && Math.Abs(onset - onsetLatency - Player.ArmedTime) <= SongPlayer.LearnWindow)
             {
                 double extra = .30;
                 if (Player.CurrentEvent() is SEvent target)
@@ -253,7 +253,7 @@ namespace GuitarProGamer
                 }
                 analysisUntil = onset + extra;
             }
-            Player.CheckDeadline(SongPlayer.NowS(), latency, analysisUntil);
+            Player.CheckDeadline(SongPlayer.NowS(), Comp(), analysisUntil);
         }
 
         List<double> ScanAttacks(double now)
@@ -289,7 +289,12 @@ namespace GuitarProGamer
         {
             double now = SongPlayer.NowS();
             foreach (double attack in ScanAttacks(now))
-                if (attack >= previewUntil) lastOnset = attack;
+            {
+                if (attack < previewUntil) continue;
+                // The queue may change during pitch analysis or a long bend.
+                lastOnset = attack;
+                lastOnsetLatency = Comp();
+            }
             if (now < previewUntil) return;
             if (!Player.Waiting || Player.Track == null) { waitJob = null; return; }
             var ev = Player.CurrentEvent();
@@ -298,20 +303,21 @@ namespace GuitarProGamer
             if (waitJob == null)
             {
                 // no pick to wait for: keep listening until the pitch shows up
-                if (ev.NoPick && now - Player.ArmedTime > .12 && now - softRetry > .08 && !(lastOnset > 0 && now - lastOnset < .25))
+                double latency = Comp();
+                if (ev.NoPick && now - Player.ArmedTime > latency + .12 && now - softRetry > .08 && !(lastOnset > 0 && now - lastOnset < .25))
                 {
                     softRetry = now;
                     SubmitListen("wait", notes);
-                    waitJob = new WaitJob { Idx = Player.Ei, Onset = Player.ArmedTime + Comp(), Single = notes.Count == 1, Soft = true, Pending = true, Notes = notes,
+                    waitJob = new WaitJob { Idx = Player.Ei, Onset = Player.ArmedTime + latency, Latency = latency, Single = notes.Count == 1, Soft = true, Pending = true, Notes = notes,
                         Listen = new BendListen { Detune = Detune, Until = BendListen.Bends(notes) ? now + BendWindow : 0 } };
                     return;
                 }
                 double settle = notes.Count > 1 ? 0.14 : 0.10;
-                if (lastOnset > 0 && lastOnset - Comp() >= Player.ArmedTime - SongPlayer.LearnWindow && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
+                if (lastOnset > 0 && lastOnset - lastOnsetLatency >= Player.ArmedTime - SongPlayer.LearnWindow && now - lastOnset > settle && now - lastOnset < 1.5 && lastOnset != waitRejected)
                 {
                     SubmitListen("wait", notes);
                     double until = BendListen.Bends(notes) ? lastOnset + BendWindow : notes.Count > 1 ? lastOnset + ChordWindow : 0;
-                    waitJob = new WaitJob { Idx = Player.Ei, Onset = lastOnset, Single = notes.Count == 1, Pending = true, NextPoll = now + 0.04, Notes = notes,
+                    waitJob = new WaitJob { Idx = Player.Ei, Onset = lastOnset, Latency = lastOnsetLatency, Single = notes.Count == 1, Pending = true, NextPoll = now + 0.04, Notes = notes,
                         Listen = new BendListen { Detune = Detune, Until = until } };
                 }
                 return;
@@ -344,7 +350,7 @@ namespace GuitarProGamer
                     if (grade == "") grade = "ok";
                 }
                 Sess.BannerUntil = 0;
-                double? offsetMs = job.Soft ? null : (job.Onset - Comp() - Player.ArmedTime) * 1000;
+                double? offsetMs = job.Soft ? null : (job.Onset - job.Latency - Player.ArmedTime) * 1000;
                 Score(job.Idx, grade, offsetMs, cents, extras);
                 Player.Release();
                 if (lastOnset == job.Onset) lastOnset = 0.0;
@@ -398,11 +404,12 @@ namespace GuitarProGamer
             double now = SongPlayer.NowS();
             double tps = Player.SyncTps;
             var ets = Player.EventTicks;
+            double latency = Comp();
             double winT = 0.2 * tps;
             double loopLen = Player.HasLoop ? Player.Loop.b - Player.Loop.a : 0.0;
             foreach (double tf in ScanAttacks(now))
             {
-                double raw = TickAt(tf - Comp());
+                double raw = TickAt(tf - latency);
                 (int idx, double d)? best = null;
                 var offs = loopLen > 0.0 ? new[] { 0.0, loopLen, -loopLen } : new[] { 0.0 };
                 foreach (double off in offs)
@@ -429,8 +436,9 @@ namespace GuitarProGamer
                     onsets.Add(onset);
                 }
             }
-            // notes that need no pick: listened to around their time, unless an attack already claimed them
-            double heard = TickAt(now - Comp());
+            // Keep the deadline and no-pick notes on this pass. At loop start,
+            // wrapping the compensated clock would expire most of the new pass.
+            double heard = Player.SyncPos + (now - Player.SyncTime - latency) * tps;
             for (int i = SongPlayer.BisectLeft(ets, heard - .5 * tps); i < ets.Length && ets[i] + .12 * tps <= heard; i++)
             {
                 var ev = tr.Events[i];
@@ -467,7 +475,7 @@ namespace GuitarProGamer
                 if (o.Soft) Score(o.Idx, ptier != "" ? ptier : o.Listen.Ok ? "ok" : "miss", null, cents, o.Listen.Extras);
                 else Score(o.Idx, GameSession.Worst(GameSession.TierTiming(o.Dt), ptier), o.Dt, cents, o.Listen.Extras);
             }
-            double lim = TickAt(now) - winT;
+            double lim = heard - winT;
             while (missPtr < tr.Events.Count && tr.Events[missPtr].Tick < lim)
             {
                 int i2 = missPtr++;

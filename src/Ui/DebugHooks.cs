@@ -14,7 +14,7 @@ namespace GuitarProGamer
         // simulated student with synthetic audio (port of tests/sim_game.gd)
         readonly List<(double[] f, int n0)> _tones = new(); readonly HashSet<int> _played = new(); double _last; bool _simStarted; int _finishedAt = -1; readonly HashSet<int> _printed = new();
         static readonly Dictionary<int, (double dt, int semis, double cents)?> Plan = new() { [10] = (-0.090, 0, 0.0), [11] = (0.150, 0, 0.0), [12] = (0.0, 2, 0.0), [13] = null, [14] = (0.0, 0, -35.0) }; double _back = 300;
-        bool timingTest;
+        bool timingTest, latencyChanged;
         readonly double[] timingPlan = { 0, -.14, .15, .45 };
         public bool SimulatingInput => _simAudio;
         public string StartScreen; int _simIdx;
@@ -90,6 +90,24 @@ namespace GuitarProGamer
                 p.Metronome = p.GuideOn = false;
                 p.Speed = 1;
                 app.Judge.ResetRun();
+                if (repeatMode == 2)
+                {
+                    // A 100 ms delay leaves the first target open at 250 ms, even
+                    // though the uncompensated 200 ms window has already closed.
+                    Cfg.Set("latency_ms", 100.0, false);
+                    p.HasSync = true;
+                    p.SyncTps = 1600;
+                    p.SyncTime = SongPlayer.NowS();
+                    p.SyncPos = p.Pos + (.25 + app.Eng.OutputLatency()) * p.SyncTps;
+                    app.Judge.CheckChallenge();
+                    if (app.Sess.Results.ContainsKey(0)) throw new InvalidOperationException("Premature compensated miss");
+                    p.SyncPos += .10 * p.SyncTps;
+                    app.Judge.CheckChallenge();
+                    if (app.Sess.Results.GetValueOrDefault(0)?.Grade != "miss") throw new InvalidOperationException("Missing compensated miss");
+                    GD.Print("[repeat] OK compensated challenge deadline");
+                    Cfg.Set("latency_ms", 0.0, false);
+                    app.Judge.ResetRun();
+                }
                 p.Play(false);
                 repeatStart = previousFrameTime = now;
                 previousVisualTick = p.Pos;
@@ -165,6 +183,14 @@ namespace GuitarProGamer
             if (timingTest)
             {
                 int count = app.Sess.Completed;
+                // Change compensation after the first attack, before its pitch result.
+                // The measured offset must still use the latency at attack time.
+                if (!latencyChanged && count == 0 && _tones.Count > 0 && _tones[0].n0 >= 2400)
+                {
+                    Cfg.Set("latency_ms", 120.0, false);
+                    latencyChanged = true;
+                }
+                if (count == 1 && Cfg.GetD("latency_ms") != 0) Cfg.Set("latency_ms", 0.0, false);
                 if ((pl.Holding && count < 3) || frame > 2000)
                 {
                     GD.PushError($"Unexpected hold or timeout at target {count}");
@@ -174,7 +200,7 @@ namespace GuitarProGamer
                 if (count == timingPlan.Length)
                 {
                     var offsets = app.Sess.Results.OrderBy(pair => pair.Key).Select(pair => pair.Value.Dt).ToArray();
-                    bool ok = offsets.Zip(timingPlan).All(pair => pair.First.HasValue && Math.Abs(pair.First.Value - pair.Second * 1000) < 60);
+                    bool ok = latencyChanged && offsets.Zip(timingPlan).All(pair => pair.First.HasValue && Math.Abs(pair.First.Value - pair.Second * 1000) < 60);
                     GD.Print($"[timing] {(ok ? "OK" : "FAIL")} offsets (ms): {string.Join(", ", offsets)}");
                     app.GetTree().Quit(ok ? 0 : 1);
                     return;

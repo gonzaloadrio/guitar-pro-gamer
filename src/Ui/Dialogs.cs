@@ -574,7 +574,7 @@ namespace GuitarProGamer
                 string status = !app.Eng.Running ? "audio off" : app.Eng.Connecting ? "Starting audio…" :
                     app.Eng.WrongInput ? "Could not open the audio input." :
                     app.Eng.LastSignal > 0 && now - app.Eng.LastSignal < 4 ? "signal OK" : "no input signal";
-                double outMs = app.Eng.OutputLatency() * 1000.0;
+                double outMs = (app.Eng.AsioHasOutput ? app.Eng.AsioOutputLatency() : app.Eng.OutputLatency()) * 1000.0;
                 double inMs = app.Eng.AsioInputLatency() * 1000.0;
                 Status.Text = app.Eng.UsingAsio && app.Eng.AsioHasOutput
                     ? I18n.F("ASIO (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)",

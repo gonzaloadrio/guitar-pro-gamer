@@ -438,7 +438,8 @@ namespace GuitarProGamer
         /// <summary>Returns a sample-rate-scaled mono window matching the duration of samplesAt48k at 48 kHz.</summary>
         public float[] SnapshotWindow(string which, int samplesAt48k) => Snapshot(which, WindowSize(samplesAt48k));
 
-        public double OutputLatency() => UsingAsio && _asio.HasOutputBuffers ? _asio.OutputLatencySeconds : AudioServer.GetOutputLatency();
+        /// <summary>Delay heard on the backing, clicks and guide. The direct amp uses AsioOutputLatency instead.</summary>
+        public double OutputLatency() => AsioHasOutput ? _asio.GameOutputLatencySeconds : AudioServer.GetOutputLatency();
         public double MixRate() => UsingAsio ? _asio.SampleRate : AudioServer.GetMixRate();
 
         public override void _Process(double dt)
