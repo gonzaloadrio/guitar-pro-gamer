@@ -89,6 +89,43 @@ namespace GuitarProGamer
                 if (System.IO.Directory.Exists(converted)) System.IO.Directory.Delete(converted);
                 System.IO.Directory.Delete(dir);
             }
+
+            string toolDir = System.IO.Directory.CreateTempSubdirectory("gpg-tools-").FullName;
+            try
+            {
+                string[] winExts = { ".exe", ".cmd", ".bat", ".com" };
+                string vgmCli = toolDir.PathJoin("vgmstream-cli.exe");
+                string vgm123 = toolDir.PathJoin("vgmstream123.exe");
+                System.IO.File.WriteAllText(vgm123, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgm123), StringComparison.OrdinalIgnoreCase),
+                    "tool finder falls back to second candidate");
+                System.IO.File.WriteAllText(vgmCli, "");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "vgmstream-cli", "vgmstream123")
+                    .Equals(System.IO.Path.GetFullPath(vgmCli), StringComparison.OrdinalIgnoreCase),
+                    "tool finder prefers first candidate with Windows extension");
+                Check(RsConverter.FindExecutable(new[] { toolDir }, winExts, "nonexistent-tool") == "",
+                    "tool finder returns empty string when missing");
+            }
+            finally
+            {
+                System.IO.Directory.Delete(toolDir, true);
+            }
+
+            Check(Ww2Ogg.Core.CodebookLibrary.AoTuV != null && Ww2Ogg.Core.CodebookLibrary.Default != null,
+                "Ww2Ogg.Core embedded codebooks load");
+            string badOgg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"gpg-bad-{Guid.NewGuid():N}.ogg");
+            try
+            {
+                using var badWem = new System.IO.MemoryStream(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+                bool ok = WemDecoder.TryConvertToOgg(badWem, badOgg, out string wemErr);
+                Check(!ok && !string.IsNullOrEmpty(wemErr) && !System.IO.File.Exists(badOgg),
+                    "WemDecoder rejects invalid input cleanly");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(badOgg)) System.IO.File.Delete(badOgg); } catch { }
+            }
         }
 
         void SongFolderChecks()
