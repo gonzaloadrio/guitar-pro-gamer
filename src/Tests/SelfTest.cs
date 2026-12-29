@@ -434,6 +434,94 @@ namespace GuitarProGamer
             Check(loop.VisualPos(0) == loop.Loop.b, "last note reaches its end before the loop wraps");
         }
 
+        void LiveMonitorChecks()
+        {
+            GD.Print("== live monitor");
+            var std = Chords.GuitarStd; // 64, 59, 55, 50, 45, 40 (strings 1..6)
+
+            var (m440, c440) = LiveMonitor.FreqToMidi(440.0);
+            Check(m440 == 69 && Math.Abs(c440) < 0.01, "FreqToMidi A440 = MIDI 69");
+            double a444 = 440.0 * Math.Pow(2.0, 25.0 / 1200.0);
+            var (mDet, cDet) = LiveMonitor.FreqToMidi(a444, 25.0);
+            Check(mDet == 69 && Math.Abs(cDet) < 0.05, "FreqToMidi respects detuned recording");
+
+            var t3_7 = new System.Collections.Generic.List<SNote> { new(3, 7, 62) };
+            Check(LiveMonitor.TryResolvePosition(62, std, t3_7, 7, 7, 0, 0, out int s, out int f, out bool on)
+                && s == 3 && f == 7 && on, "exact target match anchors on (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(61, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 6 && !on, "1 fret flat stays on target string (3, 6)");
+            Check(LiveMonitor.TryResolvePosition(63, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 8 && !on, "1 fret sharp stays on target string (3, 8)");
+            Check(LiveMonitor.TryResolvePosition(57, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "adjacent string at same fret anchors on (4, 7)");
+            Check(LiveMonitor.TryResolvePosition(66, std, t3_7, 7, 7, 0, 0, out s, out f, out on)
+                && s == 2 && f == 7 && !on, "adjacent higher string at same fret anchors on (2, 7)");
+
+            var t5_0 = new System.Collections.Generic.List<SNote> { new(5, 0, 45) };
+            Check(LiveMonitor.TryResolvePosition(50, std, t5_0, 3, 7, 0, 0, out s, out f, out on)
+                && s == 4 && f == 0 && !on, "wrong open string anchors on (4, 0) rather than (5, 5)");
+
+            var tBend = new System.Collections.Generic.List<SNote> { new(3, 7, 62) { Bend = 2.0 } };
+            Check(LiveMonitor.TryResolvePosition(63, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "mid-bend stays anchored on fretted position (3, 7)");
+            Check(LiveMonitor.TryResolvePosition(64, std, tBend, 7, 7, 0, 0, out s, out f, out on)
+                && s == 3 && f == 7, "full-bend target stays anchored on (3, 7)");
+
+            var capo2 = std.Select(m => m + 2).ToArray();
+            var tCapo = new System.Collections.Generic.List<SNote> { new(5, 2, 49) };
+            Check(LiveMonitor.TryResolvePosition(49, capo2, tCapo, 3, 7, 0, 0, out s, out f, out on)
+                && s == 5 && f == 2 && on, "capo tuning maps fret relative to capo");
+
+            Check(LiveMonitor.TryResolvePosition(57, std, null, 7, 7, 4, 5, out s, out f, out on)
+                && s == 4 && f == 7 && !on, "free play prefers previous string in visible window");
+
+            Check(!LiveMonitor.TryResolvePosition(30, std, null, 4, 7, 0, 0, out s, out f, out on),
+                "out-of-range low pitch returns false");
+
+            double[] emFreqs = { 82.41, 123.47, 164.81, 196.00, 246.94, 329.63 };
+            bool[] e2HarmOnly = { true, false, true, false, true, true };
+            Check(!LiveMonitor.IsPolyphonicChord(82.41, emFreqs, e2HarmOnly, out _),
+                "single low E harmonics not mistaken for full Em chord");
+            bool[] emStrum = { true, true, true, true, true, true };
+            Check(LiveMonitor.IsPolyphonicChord(82.41, emFreqs, emStrum, out int matched) && matched == 6,
+                "strummed Em recognized as polyphonic chord");
+            Check(LiveMonitor.IsPolyphonicChord(0.0, emFreqs, new[] { true, true, false, false, false, false }, out matched) && matched == 2,
+                "unpitched YIN with >=2 chord notes recognized as polyphonic");
+
+            Check(LiveMonitor.ComputeFadeAlpha(0.10) == 1f &&
+                LiveMonitor.ComputeFadeAlpha(0.30) > 0f && LiveMonitor.ComputeFadeAlpha(0.30) < 1f &&
+                LiveMonitor.ComputeFadeAlpha(1.0) == 0f, "live fade hold and decay curve");
+
+            var ana = new Analyzer();
+            ana.Start();
+            try
+            {
+                const double sr = 48000.0;
+                var tone = new float[4096];
+                for (int i = 0; i < tone.Length; i++) tone[i] = (float)(0.25 * Math.Sin(2 * Math.PI * 220.0 * i / sr));
+                ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = tone, YinLength = tone.Length, Fs = sr, Gate = 0.004 });
+                AnalysisResult r = null;
+                for (int t = 0; t < 100 && r == null; t++) { System.Threading.Thread.Sleep(5); r = ana.Take("live"); }
+                Check(r != null && !r.Quiet && Math.Abs(r.F - 220.0) < 2.0 && r.Rms > 0.1,
+                    $"analyzer live single note at {sr} Hz (F={r?.F:F1})");
+
+                var chordBuf = new float[8192];
+                for (int i = 0; i < chordBuf.Length; i++)
+                {
+                    double v = 0;
+                    foreach (double f0 in emFreqs) v += 0.05 * Math.Sin(2 * Math.PI * f0 * i / sr);
+                    chordBuf[i] = (float)v;
+                }
+                ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = chordBuf, YinLength = 4096, Fs = sr, Gate = 0.004, Freqs = emFreqs.ToList() });
+                r = null;
+                for (int t = 0; t < 100 && r == null; t++) { System.Threading.Thread.Sleep(5); r = ana.Take("live"); }
+                Check(r != null && !r.Quiet && r.Heard != null && r.Heard.Count(b => b) == 6 &&
+                    LiveMonitor.IsPolyphonicChord(r.F, emFreqs, r.Heard, out _),
+                    $"analyzer live chord at {sr} Hz");
+            }
+            finally { ana.Stop(); }
+        }
+
         void PracticeChecks()
         {
             GD.Print("== practice");
@@ -585,6 +673,7 @@ namespace GuitarProGamer
             SongFolderChecks();
             TuningChecks();
             NavChecks();
+            LiveMonitorChecks();
             AttackChecks();
             RepeatedTargetChecks();
             LearnMotionChecks();

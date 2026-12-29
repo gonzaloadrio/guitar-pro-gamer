@@ -7,15 +7,15 @@ namespace GuitarProGamer
 {
     public class AnalysisJob
     {
-        public string Id = "", Kind = "pitch";       // pitch | chord
-        public float[] X; public double Fs;
+        public string Id = "", Kind = "pitch";       // pitch | chord | live
+        public float[] X; public int YinLength = -1; public double Fs;
         public double Gate;                          // 0 = no filter
         public List<double> Freqs = new(); public List<int> Midis = new(); public List<(int s, int midi)> Unplayed = new();
     }
 
     public class AnalysisResult
     {
-        public bool Quiet, Ok; public double F; public List<int> Extras = new();
+        public bool Quiet, Ok; public double F, Rms; public List<int> Extras = new(); public bool[] Heard;
     }
 
     /// <summary>Analysis thread: computes the pitch (YIN) and the spectrum without blocking the drawing.</summary>
@@ -80,7 +80,36 @@ namespace GuitarProGamer
                 var res = new AnalysisResult();
                 try
                 {
-                    if (job.Gate > 0 && PeakRms(job.X) < job.Gate)
+                    if (job.Kind == "live")
+                    {
+                        int tailLen = Math.Min(job.X.Length, Math.Max(512, (int)Math.Round(job.Fs * 0.04)));
+                        res.Rms = TailRms(job.X, job.X.Length - tailLen, tailLen);
+                        if (job.Gate > 0 && res.Rms < job.Gate * 0.75)
+                        {
+                            res.Quiet = true;
+                            res.F = 0.0;
+                        }
+                        else
+                        {
+                            int yinLen = job.YinLength > 0 ? Math.Min(job.X.Length, job.YinLength) : job.X.Length;
+                            float[] yinBuf = job.X;
+                            if (yinLen < job.X.Length)
+                            {
+                                yinBuf = new float[yinLen];
+                                Array.Copy(job.X, job.X.Length - yinLen, yinBuf, 0, yinLen);
+                            }
+                            res.F = Dsp.Yin(yinBuf, job.Fs);
+                            if (job.Freqs != null && job.Freqs.Count >= 2)
+                            {
+                                var sp = Dsp.ComputeSpectrum(job.X, job.Fs);
+                                var heard = new bool[job.Freqs.Count];
+                                for (int i = 0; i < job.Freqs.Count; i++)
+                                    heard[i] = Dsp.NoteHeard(sp, job.Freqs[i]);
+                                res.Heard = heard;
+                            }
+                        }
+                    }
+                    else if (job.Gate > 0 && PeakRms(job.X) < job.Gate)
                     {
                         res.Quiet = true;          // below the minimum level to count: noise
                         if (job.Kind == "pitch") res.F = 0.0; else { res.Ok = false; res.Extras = new(); }
@@ -111,6 +140,14 @@ namespace GuitarProGamer
                 best = Math.Max(best, Math.Sqrt(sq / n));
             }
             return best;
+        }
+
+        static double TailRms(float[] x, int start, int len)
+        {
+            if (len <= 0) return 0;
+            double sq = 0;
+            for (int i = 0; i < len; i++) sq += x[start + i] * x[start + i];
+            return Math.Sqrt(sq / len);
         }
     }
 }
