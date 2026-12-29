@@ -11,7 +11,9 @@ las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, 
 * Ampli con presets, afinador guiado, entrenador de cambios de acordes, espectrograma, repetición de compases, velocidad y audio de fondo en canciones convertidas.
 * Idiomas: inglés y español (en Ajustes).
 
-En Windows de 64 bits también puedes cambiar **Controlador de audio** a **ASIO** en **Ajustes** para usar ASIO full-duplex de baja latencia (selección de canales de entrada y salida, ampli DSP en C# en tiempo real, puente para metrónomo/acompañamiento y panel de control nativo).
+En Windows de 64 bits también puedes cambiar **Controlador de audio** a **ASIO** en **Ajustes** para usar ASIO full-duplex de baja latencia (selección de canales de entrada y salida, ampli DSP en C# en tiempo real, puente para metrónomo/acompañamiento y panel de control nativo). En **Ampli y sonidos** también puedes encadenar plugins **VST3** (y AudioUnit en macOS) externos de efectos o simuladores de ampli, con opción **Saltar ampli base** para señal limpia (DI), ventanas nativas del plugin, reordenado/bypass individual y guardado automático de estado por preset.
+
+Al seleccionar un preset se recupera su cadena de plugins. Los presets sin plugins vacían la cadena y activan el ampli integrado. Si falta la biblioteca nativa, el ampli integrado sigue disponible. Para arrancar sin cargar plugins, usa `GPG_DISABLE_VST=1`. Se conservan los ajustes guardados.
 
 ## Cómo importar canciones
 
@@ -49,7 +51,7 @@ godot-mono --path .               # o abre el proyecto en el editor de Godot
 > **Nota Arch/CachyOS:** si `dotnet build` falla con *“Workload set version … has missing manifests”* (instalación de workloads
 > del sistema rota, no tiene que ver con este proyecto) ejecuta `sudo dotnet workload repair`, o compila con
 > `MSBuildEnableWorkloadResolver=false dotnet build` (la misma variable sirve al lanzar Rider / Godot).
-> `NuGet.config` apunta a los paquetes `Godot.NET.Sdk` sin conexión que trae el paquete `godot-mono`.
+> El proyecto añade los paquetes locales de Godot si existe el directorio del paquete de Arch.
 
 ## Menú y biblioteca
 
@@ -77,7 +79,7 @@ Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al ar
 |---|---|
 | `Core/` | `Cfg` (ajustes y progreso en JSON), `I18n` / `I18nEs` (traducciones y formateador tipo printf) |
 | `Songs/` | modelo de canción, lectores de Guitar Pro (`GpBinary`, `GpifReader`), `TrackBuilder`, acordes, catálogo, `.rsong` |
-| `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `AmpDsp` / `AsioSamples` / `AsioNative` / `AsioSession` (ASIO full-duplex opcional en Win64), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
+| `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `AmpDsp` / `VstRack` (rack multi-plugin VST3 / AudioUnit con `OwnAudioVst`) / `AsioSamples` / `AsioNative` / `AsioSession` (ASIO full-duplex opcional en Win64), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (puntúa lo que tocas), utilidades de acordes |
 | `Convert/` | lector de `.psarc`, lector de arreglos XML / SNG, decodificador integrado `WemDecoder` (`.wem` → `.ogg`) y conversor |
 | `Ui/` | `Main` (raíz), `Highway3D` (el mástil 3D), `HudOverlay`, `GameScreen`, menú / biblioteca / resultados, diálogos |

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 
 namespace GuitarProGamer
@@ -16,7 +17,8 @@ namespace GuitarProGamer
         public EditorScreen Editor; public Highway3D Highway; public GameScreen Game; public MenuView Menu; public LibraryView Lib; public ResultView Result;
         public CanvasLayer UiLayer; public Control UiRoot; public Theme Theme;
         public string Screen = "menu";
-        int _frame; double _saveT;
+        bool _quitting;
+        int _frame; double _saveT, _vstSaveT;
         DebugHooks _dbg; GuitarNav _nav; Control _navSurface;
 
         public int Mode => Game?.SelectedMode ?? 0;
@@ -101,6 +103,13 @@ namespace GuitarProGamer
             _dbg = new DebugHooks(this);
             ShowScreen(_dbg.StartScreen ?? "menu");
             Audio.StartAudio();
+            GetTree().AutoAcceptQuit = false;
+            if (VstRack.IsSupported && OS.GetEnvironment("GPG_TEST") == "")
+            {
+                Eng.BypassBaseAmp = Cfg.GetB("vst_bypass_amp", false);
+                var savedVst = VstRack.FromJson(Cfg.GetNode("vst_rack"));
+                if (savedVst.Count > 0) _ = Eng.Vst.LoadConfigsAsync(savedVst);
+            }
         }
 
         public bool IsFullscreen => DisplayServer.WindowGetMode() is DisplayServer.WindowMode.Fullscreen or DisplayServer.WindowMode.ExclusiveFullscreen;
@@ -143,7 +152,7 @@ namespace GuitarProGamer
                 case "convert": Dialogs.Conv.Open(); break;
                 case "opts": Dialogs.Options.Open(); break;
                 case "settings": Dialogs.Settings.Open(); break;
-                case "quit": SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); break;
+                case "quit": RequestQuit(); break;
             }
         }
 
@@ -213,6 +222,7 @@ namespace GuitarProGamer
 
         public override void _Process(double dt)
         {
+            if (_quitting) return;
             _frame++;
             double now = SongPlayer.NowS();
             Player.Update();
@@ -240,14 +250,53 @@ namespace GuitarProGamer
             if (surface != _navSurface) { _navSurface = surface; _nav.Arm(now); }
             if (surface != null) _nav.Update(now);
             foreach (var d in Dialogs.All) if (d.Visible) d.Tick(now, _frame);
+            if (VstRack.IsSupported && Eng.Vst.SlotCount > 0)
+            {
+                if (_frame % 10 == 0)
+                {
+                    double bpm = Screen == "game" && Song != null ? Song.BpmAt(Math.Max(Player.Pos, 0)) * Player.Speed : 120.0;
+                    Eng.Vst.SetTransport(bpm, Screen == "game" && Player.Playing);
+                }
+                if (Eng.Vst.ConsumeAnyDirtyState()) _vstSaveT = now + 2.5;
+                if (_vstSaveT > 0 && now >= _vstSaveT) { _vstSaveT = 0; _ = Dialogs.Amp.PersistVstRackAsync(); }
+            }
             if (now - _saveT > 15.0) { _saveT = now; Songs.SaveState(); Cfg.SaveProgress(); }
             if (!_dbg.SimulatingInput) Audio.Watchdog(Time.GetTicksMsec() / 1000.0);
             _dbg.Tick(_frame);
         }
 
+        public void SaveVstCached()
+        {
+            if (!VstRack.IsSupported) return;
+            Cfg.SetNode("vst_rack", VstRack.ToJson(Eng.Vst.CaptureCachedConfigs()), false);
+            Cfg.Set("vst_bypass_amp", Eng.BypassBaseAmp);
+        }
+
+        async void RequestQuit()
+        {
+            if (_quitting) return;
+            _quitting = true;
+            var tree = GetTree();
+            try
+            {
+                Eng.Stop();
+                SaveWindowMode();
+                Songs.SaveState();
+                Cfg.SaveProgress();
+                // Stop monitoring before capturing state. An unresponsive plugin must
+                // not prevent saving the other slots or the rest of the profile.
+                if (VstRack.IsSupported && Eng.Vst.SlotCount > 0)
+                    await Task.WhenAny(Eng.Vst.CaptureConfigsAsync(), Task.Delay(750));
+                SaveVstCached();
+                // Let the audio server release stopped streams before tree teardown.
+                await ToSignal(tree.CreateTimer(0.05), SceneTreeTimer.SignalName.Timeout);
+            }
+            finally { tree.Quit(); }
+        }
+
         public override void _Notification(int what)
         {
-            if (what == NotificationWMCloseRequest) { SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); }
+            if (what == NotificationWMCloseRequest) RequestQuit();
         }
     }
 }

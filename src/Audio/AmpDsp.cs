@@ -352,7 +352,7 @@ namespace GuitarProGamer
             return new AmpParams(trimGain, gateThr, distEnabled, distPreGain, distDrive, distPostGain, revWet, masterGain, muted, hp, eq, lp);
         }
 
-        public void Process(float[] inL, float[] inR, int inCount, float[] outL, float[] outR, int frames)
+        public void Process(float[] inL, float[] inR, int inCount, float[] outL, float[] outR, int frames, VstRack vst = null, bool bypassBase = false)
         {
             if (frames <= 0 || outL == null) return;
             var prm = Volatile.Read(ref _params);
@@ -361,94 +361,117 @@ namespace GuitarProGamer
             bool hasStereoOut = outR != null;
             bool hasStereoIn = inCount >= 2 && inR != null;
             float muteTarget = prm.Muted ? 0f : 1f;
-            float revFeedback = ReverbRoom * 0.28f + 0.7f;
-            float revDamp1 = ReverbDamp * 0.4f;
-            float revDamp2 = 1f - revDamp1;
-            float revWet = prm.RevWet;
-            bool runRev = revWet > 1e-4f && _combL.Length > 0;
 
+            if (bypassBase)
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    float l = float.IsFinite(inL[i]) ? inL[i] : 0f;
+                    float r = hasStereoIn ? (float.IsFinite(inR[i]) ? inR[i] : 0f) : l;
+                    outL[i] = l;
+                    if (hasStereoOut) outR[i] = r;
+                }
+            }
+            else
+            {
+                float revFeedback = ReverbRoom * 0.28f + 0.7f;
+                float revDamp1 = ReverbDamp * 0.4f;
+                float revDamp2 = 1f - revDamp1;
+                float revWet = prm.RevWet;
+                bool runRev = revWet > 1e-4f && _combL.Length > 0;
+
+                for (int i = 0; i < frames; i++)
+                {
+                    float x = hasStereoIn ? (inL[i] + inR[i]) * 0.5f : inL[i];
+                    if (!float.IsFinite(x)) x = 0f;
+
+                    // 1. 90 Hz high-pass
+                    x = _hpState.Process(x, in prm.Hp);
+
+                    // 2. Smooth noise gate + input trim
+                    float gateTarget;
+                    if (prm.GateThr <= 0f)
+                    {
+                        gateTarget = 1f;
+                    }
+                    else if (MathF.Abs(x) > prm.GateThr)
+                    {
+                        _gateHold = _gateHoldSamples;
+                        gateTarget = 1f;
+                    }
+                    else if (_gateHold > 0)
+                    {
+                        _gateHold--;
+                        gateTarget = 1f;
+                    }
+                    else
+                    {
+                        gateTarget = GateFloor;
+                    }
+                    float gCoeff = gateTarget > _gateGain ? _gateAttackCoeff : _gateReleaseCoeff;
+                    _gateGain += gCoeff * (gateTarget - _gateGain);
+                    if (MathF.Abs(_gateGain) < DenormalFloor) _gateGain = 0f;
+                    x *= _gateGain * prm.TrimGain;
+
+                    // 3. Atan overdrive with subtle HF split
+                    if (prm.DistEnabled)
+                    {
+                        _distLp += _distHfCoeff * (x - _distLp);
+                        if (MathF.Abs(_distLp) < DenormalFloor) _distLp = 0f;
+                        float hf = x - _distLp;
+                        float driven = MathF.Atan(x * prm.DistPreGain * (1f + prm.DistDrive * 4f)) * (2f / MathF.PI);
+                        float hfMix = 0.12f * prm.DistDrive;
+                        x = (driven * (1f - hfMix) + hf * hfMix) * prm.DistPostGain;
+                    }
+
+                    // 4. 6-band peaking EQ
+                    for (int b = 0; b < 6; b++)
+                        x = _eqStates[b].Process(x, in prm.Eq[b]);
+
+                    // 5. Cabinet low-pass
+                    x = _lpState.Process(x, in prm.Lp);
+
+                    // 6. Stereo Freeverb
+                    float l = x, r = x;
+                    if (runRev)
+                    {
+                        float revIn = x * ReverbFixedGain;
+                        float wetL = 0f, wetR = 0f;
+                        for (int c = 0; c < _combL.Length; c++)
+                        {
+                            wetL += _combL[c].Process(revIn, revFeedback, revDamp1, revDamp2);
+                            wetR += _combR[c].Process(revIn, revFeedback, revDamp1, revDamp2);
+                        }
+                        for (int a = 0; a < _allpassL.Length; a++)
+                        {
+                            wetL = _allpassL[a].Process(wetL);
+                            wetR = _allpassR[a].Process(wetR);
+                        }
+                        l = x + wetL * revWet;
+                        r = x + wetR * revWet;
+                    }
+
+                    l *= prm.MasterGain;
+                    r *= prm.MasterGain;
+                    outL[i] = float.IsFinite(l) ? l : 0f;
+                    if (hasStereoOut) outR[i] = float.IsFinite(r) ? r : 0f;
+                }
+            }
+
+            // Optional VST3 plugin chain (zero-allocation no-op when empty or bypassed)
+            vst?.Process(outL, hasStereoOut ? outR : null, frames);
+
+            // 7. Smooth 5 ms mute ramp + 8. Brickwall limiter at -1 dB (always protects output)
             for (int i = 0; i < frames; i++)
             {
-                float x = hasStereoIn ? (inL[i] + inR[i]) * 0.5f : inL[i];
-                if (!float.IsFinite(x)) x = 0f;
-
-                // 1. 90 Hz high-pass
-                x = _hpState.Process(x, in prm.Hp);
-
-                // 2. Smooth noise gate + input trim
-                float gateTarget;
-                if (prm.GateThr <= 0f)
-                {
-                    gateTarget = 1f;
-                }
-                else if (MathF.Abs(x) > prm.GateThr)
-                {
-                    _gateHold = _gateHoldSamples;
-                    gateTarget = 1f;
-                }
-                else if (_gateHold > 0)
-                {
-                    _gateHold--;
-                    gateTarget = 1f;
-                }
-                else
-                {
-                    gateTarget = GateFloor;
-                }
-                float gCoeff = gateTarget > _gateGain ? _gateAttackCoeff : _gateReleaseCoeff;
-                _gateGain += gCoeff * (gateTarget - _gateGain);
-                if (MathF.Abs(_gateGain) < DenormalFloor) _gateGain = 0f;
-                x *= _gateGain * prm.TrimGain;
-
-                // 3. Atan overdrive with subtle HF split
-                if (prm.DistEnabled)
-                {
-                    _distLp += _distHfCoeff * (x - _distLp);
-                    if (MathF.Abs(_distLp) < DenormalFloor) _distLp = 0f;
-                    float hf = x - _distLp;
-                    float driven = MathF.Atan(x * prm.DistPreGain * (1f + prm.DistDrive * 4f)) * (2f / MathF.PI);
-                    float hfMix = 0.12f * prm.DistDrive;
-                    x = (driven * (1f - hfMix) + hf * hfMix) * prm.DistPostGain;
-                }
-
-                // 4. 6-band peaking EQ
-                for (int b = 0; b < 6; b++)
-                    x = _eqStates[b].Process(x, in prm.Eq[b]);
-
-                // 5. Cabinet low-pass
-                x = _lpState.Process(x, in prm.Lp);
-
-                // 6. Stereo Freeverb
-                float l = x, r = x;
-                if (runRev)
-                {
-                    float revIn = x * ReverbFixedGain;
-                    float wetL = 0f, wetR = 0f;
-                    for (int c = 0; c < _combL.Length; c++)
-                    {
-                        wetL += _combL[c].Process(revIn, revFeedback, revDamp1, revDamp2);
-                        wetR += _combR[c].Process(revIn, revFeedback, revDamp1, revDamp2);
-                    }
-                    for (int a = 0; a < _allpassL.Length; a++)
-                    {
-                        wetL = _allpassL[a].Process(wetL);
-                        wetR = _allpassR[a].Process(wetR);
-                    }
-                    l = x + wetL * revWet;
-                    r = x + wetR * revWet;
-                }
-
-                // 7. Master volume + smooth 5 ms mute ramp
                 if (_muteGain < muteTarget) _muteGain = MathF.Min(_muteGain + _muteStep, muteTarget);
                 else if (_muteGain > muteTarget) _muteGain = MathF.Max(_muteGain - _muteStep, muteTarget);
 
-                float gainMul = prm.MasterGain * _muteGain;
-                l *= gainMul;
-                r *= gainMul;
+                float l = outL[i] * _muteGain;
+                float r = hasStereoOut ? outR[i] * _muteGain : l;
                 if (!float.IsFinite(l)) l = 0f;
                 if (!float.IsFinite(r)) r = 0f;
 
-                // 8. Brickwall limiter at -1 dB
                 float absPeak = MathF.Max(MathF.Abs(l), MathF.Abs(r));
                 float targetLim = absPeak > LimCeiling ? LimCeiling / absPeak : 1f;
                 if (targetLim < _limGain) _limGain = targetLim;
