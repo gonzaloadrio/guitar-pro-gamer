@@ -1,0 +1,5 @@
+# Add authorized reviewers with repository write access on the same line.
+* @wencesbc
+
+# Only the repository owner can approve changes to the reviewer list.
+/.github/CODEOWNERS @wencesbc
