@@ -63,7 +63,10 @@ namespace GuitarProGamer
         void RefreshInfo()
         {
             var (vgm, ff) = RsConverter.Tools();
-            _tools.Text = (vgm != "" ? "✔ vgmstream" : I18n.T("✖ vgmstream-cli missing (yay -S vgmstream-cli-bin): no audio")) + "   " + (ff != "" ? "✔ ffmpeg" : I18n.T("✖ ffmpeg missing: the audio will take a lot of space"));
+            string toolsText = "✔ " + I18n.T("Built-in audio converter (.wem → .ogg)");
+            if (vgm != "") toolsText += "   ✔ vgmstream";
+            if (ff != "") toolsText += "   ✔ ffmpeg";
+            _tools.Text = toolsText;
             _outLbl.Text = _outLbl.TooltipText = I18n.T("Saved in: ") + OutDir;
         }
 

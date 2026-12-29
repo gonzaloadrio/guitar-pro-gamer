@@ -12,7 +12,7 @@ namespace GuitarProGamer
 
         public AudioEngine Eng; public SynthBank Synth; public SongPlayer Player = new(); public GameSession Sess = new(); public Analyzer Ana = new();
         public SSong Song; public STrack Shown; public Dictionary<string, STrack> TrackCache = new(); public string ProgressKey = "";
-        public GameJudge Judge; public OpenSongs Songs; public AudioControl Audio; public Dialogs Dialogs;
+        public GameJudge Judge; public LiveMonitor Live; public OpenSongs Songs; public AudioControl Audio; public Dialogs Dialogs;
         public EditorScreen Editor; public Highway3D Highway; public GameScreen Game; public MenuView Menu; public LibraryView Lib; public ResultView Result;
         public CanvasLayer UiLayer; public Control UiRoot; public Theme Theme;
         public string Screen = "menu";
@@ -27,7 +27,7 @@ namespace GuitarProGamer
             Cfg.LoadAll();
             I18n.Setup();
             Theme = UiSkin.MakeTheme(menus: true);
-            Judge = new GameJudge(this); Songs = new OpenSongs(this); Audio = new AudioControl(this); Dialogs = new Dialogs(this);
+            Judge = new GameJudge(this); Live = new LiveMonitor(this); Songs = new OpenSongs(this); Audio = new AudioControl(this); Dialogs = new Dialogs(this);
             Game = new GameScreen(this);
             Eng = new AudioEngine(); AddChild(Eng);
             Synth = new SynthBank(); AddChild(Synth);
@@ -43,7 +43,7 @@ namespace GuitarProGamer
             Eng.ApplyParams();
 
             // ---- 3D world (only visible on the play screen)
-            Highway = new Highway3D { Player = Player, Sess = Sess, Engine = Eng, Visible = false };
+            Highway = new Highway3D { Player = Player, Sess = Sess, Engine = Eng, Live = Live.State, Visible = false };
             AddChild(Highway);
             // ---- 2D interface
             UiLayer = new CanvasLayer { Layer = 10 }; AddChild(UiLayer);
@@ -216,6 +216,7 @@ namespace GuitarProGamer
             _frame++;
             double now = SongPlayer.NowS();
             Player.Update();
+            if (Eng.ConsumeAsioReset()) Audio.RequestRestart();
             if (Audio.RestartT > 0.0 && Time.GetTicksMsec() / 1000.0 > Audio.RestartT) { Audio.RestartT = 0.0; Audio.RestartAudio(); }
             if (Eng.Running && Player.Playing && Screen == "game")
             {
@@ -226,6 +227,10 @@ namespace GuitarProGamer
             Audio.UpdateBacking();
             if (Eng.Running && !Player.Playing && !Result.Visible && Screen == "game" && Player.Track != null && !Dialogs.AnyOpen) Judge.CheckFree();
             else if (Judge.FreeJobs.Count > 0) Judge.FreeJobs = new();
+            if (Screen == "game" && Eng.Running && Player.Track != null && !Dialogs.AnyOpen && !Result.Visible && Cfg.GetB("live_note", true))
+                Live.Update(now);
+            else
+                Live.Clear();
             if (Screen == "game") Game.Tick(_frame);
             Control surface = Screen == "menu" && !Dialogs.AnyOpen && Cfg.GetB("guitar_nav", true) ? Menu : null;
             if (Screen == "lib" && !Dialogs.AnyOpen && Cfg.GetB("guitar_nav", true))

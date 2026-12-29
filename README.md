@@ -7,7 +7,7 @@ Practice Guitar Pro songs with a real guitar. Follow notes and chords down a 3D 
 ## Start playing
 
 1. Download the archive for your system and extract the entire folder. The runtime is included.
-2. Connect your guitar to an audio interface. In **Settings**, select the input and allow microphone access. You can listen to a song without connecting a guitar.
+2. Connect your guitar to an audio interface. In **Settings**, select the input and allow microphone access. On 64-bit Windows you can also switch **Audio driver** to **ASIO** for low-latency full-duplex ASIO (input and output channel selection, real-time C# amp DSP, Godot click/backing mix bridge, and native control panel). You can listen to a song without connecting a guitar.
 3. Choose **Start lesson** for open strings, or open **Library** to pick a song. Use **Start here** for single-note tracks up to fret 5 that average at most 100 notes per minute.
 4. Choose **My level** to let the app select a track. You can override **Auto** for each song and level. **Preview** plays the recording or guide notes at normal speed and leaves your practice position intact.
 
@@ -36,7 +36,7 @@ Keep each converted song in its own folder with its audio, cover and metadata. S
 ### Rocksmith packages (.psarc)
 
 1. Choose **Library → + Add songs → Import .psarc songs** and click **+ Add files**. For a whole folder, choose **Library → Manage → Convert a folder…** or drag the folder onto the window. Dropping a folder always opens the Rocksmith converter.
-2. Select **Convert the audio too** to include the backing track. The converter looks for `vgmstream-cli` using `sh`. On Windows, both must be on your `PATH` for audio extraction. With `ffmpeg` the app compresses the audio to Ogg. Otherwise it keeps a larger WAV file. You can convert the notes alone without either tool.
+2. Select **Convert the audio too** to include the backing track. Wwise Vorbis `.wem` audio is repackaged directly to `.ogg` by the built-in C# decoder (`Ww2Ogg.Core`) without needing external binaries. `vgmstream-cli` and `ffmpeg` are only used as an optional fallback for non-Vorbis `.wem` files (discovered natively on `PATH`, the app folder, and on Windows `WinGet\Links`). You can convert the notes alone by unchecking it.
 3. Click **▶ Convert**, wait for the queue to finish, then return to **Library → Filters → Playable** to find the song.
 
 The converter supports single-song packages with guitar or bass arrangements in XML or SNG. Multi-song archives such as `songs.psarc` are unsupported. **Filters → Not converted** shows packages in your songs folder and, on Linux, in the Steam DLC folder.
@@ -90,9 +90,9 @@ Playback hides the controls by default. Click to pause and show them again. **Co
 |---|---|
 | `Core/` | `Cfg` (settings + progress JSON), `I18n` / `I18nEs` (translations, printf-style formatter) |
 | `Songs/` | song model, Guitar Pro readers (`GpBinary`, `GpifReader`), `TrackBuilder`, chords, catalog, `.rsong` I/O |
-| `Audio/` | `AudioEngine` (amp chain on Godot buses), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
+| `Audio/` | `AudioEngine` (amp chain on Godot buses), `AmpDsp` / `AsioSamples` / `AsioNative` / `AsioSession` (optional Win64 full-duplex ASIO), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (scores what you play), chord helpers |
-| `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers and converter |
+| `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers, built-in `WemDecoder` (`.wem` → `.ogg`) and converter |
 | `Ui/` | `Main` (root), `Highway3D` (the 3D highway), `HudOverlay`, `GameScreen`, menu / library / result screens, dialogs |
 | `Tests/` | `SelfTest` (parsers, DSP, round trips, `.psarc` conversion) |
 

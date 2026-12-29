@@ -319,7 +319,8 @@ namespace GuitarProGamer
                 }
             }
             _discard = false;
-            app.Ana.Submit(new AnalysisJob { Id = "tuner", Kind = "pitch", X = app.Eng.Snapshot("in", 4096), Fs = app.Eng.MixRate(), Gate = app.Judge.GateAn() * 0.5 });
+            var (buf, len) = app.Eng.RentSnapshotWindow("in", 4096);
+            app.Ana.Submit(new AnalysisJob { Id = "tuner", Kind = "pitch", X = buf, Length = len, Pooled = true, Fs = app.Eng.MixRate(), Gate = app.Judge.GateAn() * 0.5 });
             _pending = true;
         }
     }
@@ -332,9 +333,10 @@ namespace GuitarProGamer
         class Run
         {
             public bool Running; public double T0; public int Bpm, Bpc, Win = -1, Clean, Fail, Streak, Best, EvalWin = -1;
-            public bool Ok; public double RmsPrev; public (int win, double t)? Pending; public List<int> Extra = new();
+            public bool Ok, PendingQuery; public double RmsPrev, RetryUntil, NextRetry; public (int win, double t)? Pending; public List<int> Extra = new();
         }
         Run _trn = new();
+        float[] _rmsBuf = new float[4096];
 
         public TrainerDialog(Main a) : base(a, I18n.T("Chord trainer"), new Vector2(820, 0))
         {
@@ -419,33 +421,39 @@ namespace GuitarProGamer
                     if (t.Ok) { t.Clean++; t.Streak++; t.Best = Math.Max(t.Best, t.Streak); }
                     else { t.Fail++; t.Streak = 0; }
                 }
-                t.Win = win; t.Ok = false; t.Extra = new();
+                t.Win = win; t.Ok = false; t.PendingQuery = false; t.RetryUntil = 0; t.Extra = new();
             }
-            var x = app.Eng.Snapshot("in", 1024);
-            double sq = 0; foreach (var v in x) sq += v * v;
-            double rms = Math.Sqrt(sq / Math.Max(x.Length, 1));
+            int want = app.Eng.WindowSize(1024);
+            if (_rmsBuf.Length < want) _rmsBuf = new float[want];
+            int got = app.Eng.CopySnapshot("in", _rmsBuf, want);
+            double sq = 0; for (int i = 0; i < got; i++) sq += _rmsBuf[i] * _rmsBuf[i];
+            double rms = Math.Sqrt(sq / Math.Max(got, 1));
             if (rms > app.Judge.Gate() && rms > 1.5 * Math.Max(t.RmsPrev, 0.004)) t.Pending = ((int)((el + 0.2 * beatS) / winLen), now);
             t.RmsPrev = rms;
-            if (t.Pending is { } pend && now - pend.t >= 0.18)
+            if (t.Pending is { } pend && now - pend.t >= 0.14)
             {
                 if (pend.win == win)
                 {
-                    string nm = Names()[win % 2];
-                    var midis = new List<int>(); var freqs = new List<double>(); var played = new HashSet<int>();
-                    foreach (var s in Chords.Shapes[nm])
-                    {
-                        int mm = Chords.GuitarStd[s[0] - 1] + s[1];
-                        midis.Add(mm); freqs.Add(Chords.MidiFreq(mm)); played.Add(s[0]);
-                    }
-                    var unp = new List<(int, int)>();
-                    for (int st = 1; st <= 6; st++) if (!played.Contains(st)) unp.Add((st, Chords.GuitarStd[st - 1]));
-                    app.Ana.Submit(new AnalysisJob { Id = "trainer", Kind = "chord", X = app.Eng.Snapshot("in", 8192), Fs = app.Eng.MixRate(), Freqs = freqs, Midis = midis, Unplayed = unp, Gate = app.Judge.GateAn() });
+                    SubmitTrainerChord(win);
                     t.EvalWin = win;
+                    t.RetryUntil = pend.t + 0.50;
+                    t.NextRetry = now + 0.05;
+                    t.PendingQuery = true;
                 }
                 t.Pending = null;
             }
             var res = app.Ana.Take("trainer");
-            if (res != null && t.EvalWin == win && res.Ok) { t.Extra = res.Extras; t.Ok = t.Extra.Count == 0; }
+            if (res != null && t.EvalWin == win)
+            {
+                t.PendingQuery = false;
+                if (res.Ok) { t.Extra = res.Extras; t.Ok = t.Extra.Count == 0; }
+            }
+            if (!t.Ok && !t.PendingQuery && t.EvalWin == win && now < t.RetryUntil && now >= t.NextRetry)
+            {
+                SubmitTrainerChord(win);
+                t.PendingQuery = true;
+                t.NextRetry = now + 0.05;
+            }
             int curI = win % 2;
             string msg; Color color;
             if (win == 0) { msg = I18n.T("Get ready: the next bar starts"); color = new Color("#ffd34d"); }
@@ -455,6 +463,21 @@ namespace GuitarProGamer
             _view.SetState(State(curI, beatIn, msg, color));
             double mins = Math.Max(el - winLen, 1e-6) / 60.0;
             _stats.Text = I18n.F("Clean: %d · missed: %d · streak: %d (best %d) · %.0f clean changes per minute", t.Clean, t.Fail, t.Streak, t.Best, t.Clean / mins);
+        }
+
+        void SubmitTrainerChord(int win)
+        {
+            string nm = Names()[win % 2];
+            var midis = new List<int>(); var freqs = new List<double>(); var played = new HashSet<int>();
+            foreach (var s in Chords.Shapes[nm])
+            {
+                int mm = Chords.GuitarStd[s[0] - 1] + s[1];
+                midis.Add(mm); freqs.Add(Chords.MidiFreq(mm)); played.Add(s[0]);
+            }
+            var unp = new List<(int, int)>();
+            for (int st = 1; st <= 6; st++) if (!played.Contains(st)) unp.Add((st, Chords.GuitarStd[st - 1]));
+            var (buf, len) = app.Eng.RentSnapshotWindow("in", 8192);
+            app.Ana.Submit(new AnalysisJob { Id = "trainer", Kind = "chord", X = buf, Length = len, Pooled = true, Fs = app.Eng.MixRate(), Freqs = freqs, Midis = midis, Unplayed = unp, Gate = app.Judge.GateAn() });
         }
 
         public override void OnOpen() { _view.SetState(State(-1, -1, I18n.T("Stopped"), Stage.Muted)); }

@@ -73,10 +73,15 @@ namespace GuitarProGamer
             _startId++;
             if (!retry) WatchTries = 0;
             WatchT = Time.GetTicksMsec() / 1000.0 + 1.5;
-            string din = app.Dialogs.Settings.InBox.ItemCount > 0 ? app.Dialogs.Settings.InBox.GetItemText(app.Dialogs.Settings.InBox.Selected) : "";
-            string dout = app.Dialogs.Settings.OutBox.ItemCount > 0 ? app.Dialogs.Settings.OutBox.GetItemText(app.Dialogs.Settings.OutBox.Selected) : "";
-            string err = app.Eng.Start(din, dout);
-            GD.Print($"[audio] input={din} output={dout} result={(err == "" ? "OK" : err)}");
+            var s = app.Dialogs.Settings;
+            string mode = s.SelectedDriverMode;
+            string din = s.SelectedInputName;
+            string dout = s.IsAsioSelected ? "" : (s.OutBox.ItemCount > 0 ? s.OutBox.GetItemText(s.OutBox.Selected) : "");
+            string asioCh = s.SelectedAsioChannel;
+            string asioOutCh = s.SelectedAsioOutputChannel;
+            string err = app.Eng.Start(din, dout, mode, asioCh, asioOutCh);
+            s.RefreshAsioChannels();
+            GD.Print($"[audio] mode={mode} input={din} output={dout} ch={asioCh} outCh={asioOutCh} result={(err == "" ? "OK" : err)}");
             app.Game.PowerBtn.SetPressedNoSignal(err == "");
             WarnAudio = err == "" ? "" : I18n.F("⚠ %s Check the settings (gear).", err);
             UpdateWarn();
@@ -88,7 +93,7 @@ namespace GuitarProGamer
             if (WatchT <= 0.0 || !app.Eng.Running) return;
             if (app.Eng.Connecting) { WatchT = now + 1.5; return; }
             if (now < WatchT) return;
-            bool dead = app.Eng.AbsMaxIn == 0.0;
+            bool dead = app.Eng.UsingAsio ? app.Eng.FramesIn == 0 : app.Eng.AbsMaxIn == 0.0;
             GD.Print($"[audio] check: samples={app.Eng.FramesIn} peak={app.Eng.AbsMaxIn:F6} -> {(dead ? "DEAD INPUT" : "input alive")} (attempt {WatchTries})");
             if (!dead || WatchTries >= 3)
             {
@@ -124,10 +129,7 @@ namespace GuitarProGamer
         public async void RestartAudio()
         {
             RestartT = 0;
-            var s = app.Dialogs.Settings;
-            if (s.InBox.ItemCount > 0) Cfg.Set("in_dev", s.InBox.GetItemText(s.InBox.Selected), false);
-            if (s.OutBox.ItemCount > 0) Cfg.Set("out_dev", s.OutBox.GetItemText(s.OutBox.Selected), false);
-            Cfg.SaveSettings();
+            app.Dialogs.Settings.SaveAudioSettings();
             StopAudio();
             await ReopenAfterStop(false);
         }
