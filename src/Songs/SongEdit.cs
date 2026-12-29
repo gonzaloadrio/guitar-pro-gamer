@@ -282,9 +282,9 @@ namespace GuitarProGamer
                 {
                     string ffmpeg = RsConverter.Tools().ffmpeg;
                     if (ffmpeg == "") return I18n.T("This audio format needs ffmpeg (install it, or use an .ogg, .mp3 or .wav file).");
-                    dst = dir.PathJoin("audio.ogg");
-                    var psi = new ProcessStartInfo(ffmpeg) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-                    foreach (var a in new[] { "-y", "-i", src, "-vn", "-c:a", "libvorbis", "-q:a", "5", dst }) psi.ArgumentList.Add(a);
+                    dst = System.IO.Path.GetFullPath(dir.PathJoin("audio.ogg"));
+                    var psi = new ProcessStartInfo(ffmpeg) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                    foreach (var a in new[] { "-y", "-i", System.IO.Path.GetFullPath(src), "-vn", "-c:a", "libvorbis", "-q:a", "5", dst }) psi.ArgumentList.Add(a);
                     using var p = Process.Start(psi);
                     p.StandardError.ReadToEnd(); p.StandardOutput.ReadToEnd(); p.WaitForExit();
                     if (p.ExitCode != 0 || !System.IO.File.Exists(dst)) return I18n.T("ffmpeg could not convert the audio.");
