@@ -75,8 +75,7 @@ namespace GuitarProGamer
         public bool BypassBaseAmp { get => Vst.BypassBaseAmp; set => Vst.BypassBaseAmp = value; }
         readonly Vector2[] _asioScratch = new Vector2[4096];
         readonly Vector2[] _outScratch = new Vector2[4096];
-        float[] _vstInL = new float[2048], _vstInR = new float[2048], _vstOutL = new float[2048], _vstOutR = new float[2048];
-        Vector2[] _vstFrames = new Vector2[2048];
+        SoftwareMonitor _monitor;
         CancellationTokenSource _routeCancel;
         Task<(bool? verified, string message)> _route;
         public bool Connecting => _route != null;
@@ -369,7 +368,8 @@ namespace GuitarProGamer
             CancelRoute();
             Running = WrongInput = false;
             if (_asio != null) { _asio.Dispose(); _asio = null; }
-            if (_vstOut != null) { _vstOut.Stop(); _vstOut.QueueFree(); _vstOut = null; _vstPlayback = null; }
+            StopMonitor();
+            if (_vstOut != null) { _vstOut.Stream = null; _vstOut.QueueFree(); _vstOut = null; }
             SetMasterBridgeEnabled(false);
             if (_rawIdx >= 0) { AudioServer.SetBusEffectEnabled(_rawIdx, 0, true); AudioServer.SetBusMute(_rawIdx, false); }
             Array.Clear(_ring["in"]);
@@ -544,41 +544,25 @@ namespace GuitarProGamer
             {
                 AudioServer.SetBusMute(_ampIdx, true);
                 EnsureVstOutputPlayer();
-                if (rawFrames != null && _vstPlayback != null)
+                if (rawFrames != null) _monitor?.Submit(rawFrames);
+                double po = 0;
+                for (int iter = 0; iter < 4; iter++)
                 {
-                    int off = 0;
-                    double po = 0;
-                    while (off < rawFrames.Length)
-                    {
-                        int n = Math.Min(rawFrames.Length - off, _vstInL.Length);
-                        for (int i = 0; i < n; i++)
-                        {
-                            _vstInL[i] = rawFrames[off + i].X;
-                            _vstInR[i] = rawFrames[off + i].Y;
-                        }
-                        _ampDsp.Process(_vstInL, _vstInR, 2, _vstOutL, _vstOutR, n, Vst, Vst.BypassBaseAmp);
-                        for (int i = 0; i < n; i++)
-                        {
-                            float l = _vstOutL[i], r = _vstOutR[i];
-                            _vstFrames[i] = new Vector2(l, r);
-                            po = Math.Max(po, Math.Max(Math.Abs(l), Math.Abs(r)));
-                        }
-                        Push("out", _vstFrames, n);
-                        int avail = _vstPlayback.GetFramesAvailable();
-                        if (avail > 0)
-                        {
-                            int start = avail >= n ? 0 : n - avail;
-                            for (int i = start; i < n; i++) _vstPlayback.PushFrame(_vstFrames[i]);
-                        }
-                        off += n;
-                    }
-                    OutPeak = Math.Max(OutPeak * 0.9, po);
+                    int n = _monitor?.Read(_outScratch) ?? 0;
+                    if (n <= 0) break;
+                    Push("out", _outScratch, n);
+                    for (int i = 0; i < n; i++)
+                        po = Math.Max(po, Math.Max(Math.Abs(_outScratch[i].X), Math.Abs(_outScratch[i].Y)));
                 }
-                else OutPeak *= 0.9;
+                OutPeak = Math.Max(OutPeak * 0.9, po);
             }
             else
             {
-                if (_vstOut != null && _vstOut.Playing) _vstOut.Stop();
+                if (_monitor != null)
+                {
+                    StopMonitor();
+                    _outCap.ClearBuffer();
+                }
                 int outM = _outCap.GetFramesAvailable();
                 if (outM > 0)
                 {
@@ -602,6 +586,15 @@ namespace GuitarProGamer
             if (!useSoftwareChain) AudioServer.SetBusMute(_ampIdx, Muted);
         }
 
+        void StopMonitor()
+        {
+            _monitor?.Dispose();
+            _monitor = null;
+            _vstOut?.Stop();
+            _vstPlayback?.Dispose();
+            _vstPlayback = null;
+        }
+
         void EnsureVstOutputPlayer()
         {
             if (_vstOut == null)
@@ -616,8 +609,10 @@ namespace GuitarProGamer
             }
             if (!_vstOut.Playing)
             {
+                if (_monitor != null) StopMonitor();
                 _vstOut.Play();
                 _vstPlayback = _vstOut.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+                if (_vstPlayback != null) _monitor = new SoftwareMonitor(_ampDsp, Vst, _vstPlayback);
             }
         }
 
@@ -667,6 +662,62 @@ namespace GuitarProGamer
             if (_backingIdx < 0) return;
             AudioServer.SetBusEffectEnabled(_backingIdx, 0, Math.Abs(speed - 1.0) > 0.001);
             _backingPitch.PitchScale = (float)(1.0 / Math.Max(speed, 0.1));
+        }
+    }
+
+    /// <summary>Non-ASIO monitoring. Only the main thread touches scene nodes.
+    /// The audio worker owns the plugin calls and writes to the generator's ring buffer.</summary>
+    internal sealed class SoftwareMonitor : IDisposable
+    {
+        readonly AsioRingBuffer _input = new(), _output = new();
+        readonly AutoResetEvent _wake = new(false);
+        readonly Thread _thread;
+        volatile bool _stopping;
+
+        public SoftwareMonitor(AmpDsp amp, VstRack rack, AudioStreamGeneratorPlayback playback)
+        {
+            _thread = new Thread(() => Run(amp, rack, playback)) { IsBackground = true, Name = "Guitar monitor" };
+            _thread.Start();
+        }
+
+        public void Submit(Vector2[] frames)
+        {
+            _input.WriteStereo(frames, frames.Length);
+            _wake.Set();
+        }
+
+        public int Read(Vector2[] frames) => _output.Read(frames);
+
+        void Run(AmpDsp amp, VstRack rack, AudioStreamGeneratorPlayback playback)
+        {
+            const int block = 2048;
+            var frames = new Vector2[block];
+            var left = new float[block];
+            var right = new float[block];
+            while (!_stopping)
+            {
+                int n = _input.Read(frames);
+                if (n == 0) { _wake.WaitOne(); continue; }
+                for (int i = 0; i < n; i++)
+                {
+                    left[i] = frames[i].X;
+                    right[i] = frames[i].Y;
+                }
+                amp.Process(left, right, 2, left, right, n, rack, rack.BypassBaseAmp);
+                _output.WriteStereo(left, right, n);
+                int count = Math.Min(n, playback.GetFramesAvailable());
+                for (int i = 0; i < count; i++)
+                    frames[i] = new Vector2(left[n - count + i], right[n - count + i]);
+                if (count > 0) playback.PushBuffer(frames.AsSpan(0, count));
+            }
+        }
+
+        public void Dispose()
+        {
+            _stopping = true;
+            _wake.Set();
+            _thread.Join();
+            _wake.Dispose();
         }
     }
 }

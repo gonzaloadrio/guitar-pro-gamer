@@ -106,27 +106,20 @@ namespace GuitarProGamer
 
         void ApplyPresetVst(string nm)
         {
-            if (!VstRack.IsSupported || UserPresetVsts()[nm] is not JsonObject pv) return;
-            bool bypass = pv["bypass"] != null && pv["bypass"].AsValue().TryGetValue<bool>(out bool b) && b;
-            app.Eng.BypassBaseAmp = bypass;
-            Cfg.Set("vst_bypass_amp", bypass, false);
-            _bypassAmp?.SetPressedNoSignal(bypass);
-            var cfgs = VstRack.FromJson(pv["rack"]);
-            _ = LoadAndPersistVstAsync(cfgs);
-        }
-
-        async System.Threading.Tasks.Task LoadAndPersistVstAsync(List<VstSlotConfig> cfgs)
-        {
-            await app.Eng.Vst.LoadConfigsAsync(cfgs);
-            await PersistVstRackAsync();
+            if (!VstRack.IsSupported) return;
+            var rack = app.Eng.Vst;
+            // Built-in and legacy numeric presets have an empty rack.
+            _ = rack.ApplyPresetAsync(UserPresetVsts()[nm]);
+            _bypassAmp?.SetPressedNoSignal(rack.BypassBaseAmp);
+            app.SaveVstCached();
         }
 
         public async System.Threading.Tasks.Task PersistVstRackAsync()
         {
             if (!VstRack.IsSupported) return;
-            var cfgs = await app.Eng.Vst.CaptureConfigsAsync();
-            Cfg.SetNode("vst_rack", VstRack.ToJson(cfgs), false);
-            Cfg.Set("vst_bypass_amp", app.Eng.BypassBaseAmp);
+            await app.Eng.Vst.CaptureConfigsAsync();
+            // The user may have changed presets while a plugin was capturing its state.
+            app.SaveVstCached();
         }
 
         public void RefreshVstList()
@@ -237,19 +230,13 @@ namespace GuitarProGamer
 
         async System.Threading.Tasks.Task SavePresetVstAsync(string nm)
         {
+            bool bypass = app.Eng.BypassBaseAmp;
             var cfgs = await app.Eng.Vst.CaptureConfigsAsync();
+            if (!UserPresets().ContainsKey(nm)) return;
             var pvs = UserPresetVsts();
-            if (cfgs.Count > 0 || app.Eng.BypassBaseAmp)
-            {
-                pvs[nm] = new JsonObject { ["bypass"] = app.Eng.BypassBaseAmp, ["rack"] = VstRack.ToJson(cfgs) };
-            }
-            else
-            {
-                pvs.Remove(nm);
-            }
+            pvs[nm] = VstRack.Preset(bypass, cfgs);
             Cfg.SetNode("user_preset_vst", pvs, false);
-            Cfg.SetNode("vst_rack", VstRack.ToJson(cfgs), false);
-            Cfg.SaveSettings();
+            app.SaveVstCached();
         }
 
         void DeletePreset()

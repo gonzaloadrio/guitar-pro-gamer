@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 
 namespace GuitarProGamer
@@ -16,6 +17,7 @@ namespace GuitarProGamer
         public EditorScreen Editor; public Highway3D Highway; public GameScreen Game; public MenuView Menu; public LibraryView Lib; public ResultView Result;
         public CanvasLayer UiLayer; public Control UiRoot; public Theme Theme;
         public string Screen = "menu";
+        bool _quitting;
         int _frame; double _saveT, _vstSaveT;
         DebugHooks _dbg; GuitarNav _nav; Control _navSurface;
 
@@ -101,6 +103,7 @@ namespace GuitarProGamer
             _dbg = new DebugHooks(this);
             ShowScreen(_dbg.StartScreen ?? "menu");
             Audio.StartAudio();
+            GetTree().AutoAcceptQuit = false;
             if (VstRack.IsSupported && OS.GetEnvironment("GPG_TEST") == "")
             {
                 Eng.BypassBaseAmp = Cfg.GetB("vst_bypass_amp", false);
@@ -149,7 +152,7 @@ namespace GuitarProGamer
                 case "convert": Dialogs.Conv.Open(); break;
                 case "opts": Dialogs.Options.Open(); break;
                 case "settings": Dialogs.Settings.Open(); break;
-                case "quit": SaveVstCached(); SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); break;
+                case "quit": RequestQuit(); break;
             }
         }
 
@@ -219,6 +222,7 @@ namespace GuitarProGamer
 
         public override void _Process(double dt)
         {
+            if (_quitting) return;
             _frame++;
             double now = SongPlayer.NowS();
             Player.Update();
@@ -261,16 +265,38 @@ namespace GuitarProGamer
             _dbg.Tick(_frame);
         }
 
-        void SaveVstCached()
+        public void SaveVstCached()
         {
             if (!VstRack.IsSupported) return;
             Cfg.SetNode("vst_rack", VstRack.ToJson(Eng.Vst.CaptureCachedConfigs()), false);
-            Cfg.Set("vst_bypass_amp", Eng.BypassBaseAmp, false);
+            Cfg.Set("vst_bypass_amp", Eng.BypassBaseAmp);
+        }
+
+        async void RequestQuit()
+        {
+            if (_quitting) return;
+            _quitting = true;
+            var tree = GetTree();
+            try
+            {
+                Eng.Stop();
+                SaveWindowMode();
+                Songs.SaveState();
+                Cfg.SaveProgress();
+                // Stop monitoring before capturing state. An unresponsive plugin must
+                // not prevent saving the other slots or the rest of the profile.
+                if (VstRack.IsSupported && Eng.Vst.SlotCount > 0)
+                    await Task.WhenAny(Eng.Vst.CaptureConfigsAsync(), Task.Delay(750));
+                SaveVstCached();
+                // Let the audio server release stopped streams before tree teardown.
+                await ToSignal(tree.CreateTimer(0.05), SceneTreeTimer.SignalName.Timeout);
+            }
+            finally { tree.Quit(); }
         }
 
         public override void _Notification(int what)
         {
-            if (what == NotificationWMCloseRequest) { SaveVstCached(); SaveWindowMode(); Songs.SaveState(); Cfg.SaveProgress(); GetTree().Quit(); }
+            if (what == NotificationWMCloseRequest) RequestQuit();
         }
     }
 }

@@ -13,6 +13,8 @@ las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, 
 
 En Windows de 64 bits también puedes cambiar **Controlador de audio** a **ASIO** en **Ajustes** para usar ASIO full-duplex de baja latencia (selección de canales de entrada y salida, ampli DSP en C# en tiempo real, puente para metrónomo/acompañamiento y panel de control nativo). En **Ampli y sonidos** también puedes encadenar plugins **VST3** (y AudioUnit en macOS) externos de efectos o simuladores de ampli, con opción **Saltar ampli base** para señal limpia (DI), ventanas nativas del plugin, reordenado/bypass individual y guardado automático de estado por preset.
 
+Al seleccionar un preset se recupera su cadena de plugins. Los presets sin plugins vacían la cadena y activan el ampli integrado. Si falta la biblioteca nativa, el ampli integrado sigue disponible. Para arrancar sin cargar plugins, usa `GPG_DISABLE_VST=1`. Se conservan los ajustes guardados.
+
 ## Cómo importar canciones
 
 Si tienes un ZIP, descomprímelo primero. Para probar una canción, arrastra un archivo de Guitar Pro a la ventana. La aplicación lo copia en la biblioteca y lo abre.
@@ -49,7 +51,7 @@ godot-mono --path .               # o abre el proyecto en el editor de Godot
 > **Nota Arch/CachyOS:** si `dotnet build` falla con *“Workload set version … has missing manifests”* (instalación de workloads
 > del sistema rota, no tiene que ver con este proyecto) ejecuta `sudo dotnet workload repair`, o compila con
 > `MSBuildEnableWorkloadResolver=false dotnet build` (la misma variable sirve al lanzar Rider / Godot).
-> `NuGet.config` apunta a los paquetes `Godot.NET.Sdk` sin conexión que trae el paquete `godot-mono`.
+> El proyecto añade los paquetes locales de Godot si existe el directorio del paquete de Arch.
 
 ## Menú y biblioteca
 

@@ -8,6 +8,7 @@
     <RootNamespace>GuitarProGamer</RootNamespace>
     <AssemblyName>GuitarProGamer</AssemblyName>
     <ImplicitUsings>disable</ImplicitUsings>
+    <RestoreAdditionalProjectSources Condition="Exists('/usr/lib/godot-mono/GodotSharp/Tools/nupkgs')">$(RestoreAdditionalProjectSources);/usr/lib/godot-mono/GodotSharp/Tools/nupkgs</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="OwnAudioVst" Version="2.2.1" />

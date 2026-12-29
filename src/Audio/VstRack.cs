@@ -49,6 +49,15 @@ namespace GuitarProGamer
             public volatile bool Disposed;
             public volatile bool StateDirty;
             public volatile ThreadedVst3Wrapper Wrapper;
+            public int Processing;
+
+            // Detach first, then wait off the audio thread for an in-flight call to finish.
+            public async Task<ThreadedVst3Wrapper> DetachAsync()
+            {
+                var old = Interlocked.Exchange(ref Wrapper, null);
+                while (Volatile.Read(ref Processing) != 0) await Task.Delay(1).ConfigureAwait(false);
+                return old;
+            }
             public VstEditorController Editor;
             public byte[] CachedState;
             public double SampleRate;
@@ -74,17 +83,13 @@ namespace GuitarProGamer
             };
         }
 
-        static bool? _supported;
-        public static bool IsSupported
+        static readonly Lazy<bool> Supported = new(() =>
         {
-            get
-            {
-                if (_supported.HasValue) return _supported.Value;
-                try { _supported = PluginScanner.IsSupported; }
-                catch { _supported = false; }
-                return _supported.Value;
-            }
-        }
+            if (System.Environment.GetEnvironmentVariable("GPG_DISABLE_VST") == "1") return false;
+            try { return PluginScanner.IsSupported; }
+            catch { return false; }
+        });
+        public static bool IsSupported => Supported.Value;
 
         readonly object _gate = new();
         readonly List<Slot> _slots = new();
@@ -98,12 +103,9 @@ namespace GuitarProGamer
         bool _lastPlaying;
 
         // Pre-allocated ping-pong stereo buffers touched ONLY on the audio thread (or before audio starts).
-        float[] _pingL = new float[4096];
-        float[] _pingR = new float[4096];
-        float[] _pongL = new float[4096];
-        float[] _pongR = new float[4096];
-        readonly float[][] _inPair = new float[2][];
-        readonly float[][] _outPair = new float[2][];
+        const int Block = 4096;
+        readonly float[][] _inPair = { new float[Block], new float[Block] };
+        readonly float[][] _outPair = { new float[Block], new float[Block] };
 
         int _version;
         public int Version => Volatile.Read(ref _version);
@@ -147,17 +149,9 @@ namespace GuitarProGamer
             return any;
         }
 
-        public VstRack()
-        {
-            _inPair[0] = _pingL; _inPair[1] = _pingR;
-            _outPair[0] = _pongL; _outPair[1] = _pongR;
-        }
-
         void Publish()
         {
-            Slot[] snap;
-            lock (_gate) snap = _slots.ToArray();
-            Volatile.Write(ref _active, snap);
+            lock (_gate) Volatile.Write(ref _active, _slots.ToArray());
             Interlocked.Increment(ref _version);
         }
 
@@ -196,7 +190,8 @@ namespace GuitarProGamer
             if (string.IsNullOrWhiteSpace(path)) return "VST3";
             if (path.StartsWith("AudioUnit:", StringComparison.OrdinalIgnoreCase))
                 return path.Substring("AudioUnit:".Length);
-            string trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // Presets can come from another OS. Keep the actual plugin identifier intact.
+            string trimmed = path.Replace('\\', '/').TrimEnd('/');
             string name = Path.GetFileNameWithoutExtension(trimmed);
             return string.IsNullOrEmpty(name) ? trimmed : name;
         }
@@ -227,7 +222,6 @@ namespace GuitarProGamer
         async Task ReinitializeSlotAsync(Slot slot, double sampleRate, int maxBlock)
         {
             if (slot.Disposed || _disposed) return;
-            var oldWrapper = slot.Wrapper;
             bool wasEditorOpen = slot.IsEditorOpen;
             if (slot.Editor != null)
             {
@@ -235,7 +229,7 @@ namespace GuitarProGamer
                 slot.Editor = null;
             }
             slot.Loading = true;
-            slot.Wrapper = null;
+            var oldWrapper = await slot.DetachAsync().ConfigureAwait(false);
             Publish();
 
             if (oldWrapper != null)
@@ -266,7 +260,11 @@ namespace GuitarProGamer
                 Loading = true,
                 CachedState = initialState,
             };
-            lock (_gate) _slots.Add(slot);
+            lock (_gate)
+            {
+                if (_disposed) return null;
+                _slots.Add(slot);
+            }
             Publish();
 
             await LoadIntoSlotAsync(slot, _sampleRate, _maxBlockSize).ConfigureAwait(false);
@@ -279,6 +277,7 @@ namespace GuitarProGamer
 
         async Task LoadIntoSlotAsync(Slot slot, double sampleRate, int maxBlock)
         {
+            if (_disposed || slot.Disposed) return;
             if (!IsSupported)
             {
                 slot.Error = "VST3 host unavailable";
@@ -338,11 +337,27 @@ namespace GuitarProGamer
                     }
                 };
 
-                slot.SampleRate = sampleRate;
-                slot.MaxBlockSize = maxBlock;
-                slot.Error = "";
-                slot.Wrapper = w;
-                slot.Loading = false;
+                bool retry, accepted;
+                lock (_gate)
+                {
+                    retry = !slot.Disposed && !_disposed &&
+                        (Math.Abs(sampleRate - _sampleRate) > 1 || maxBlock < _maxBlockSize);
+                    accepted = !retry && !slot.Disposed && !_disposed;
+                    if (accepted)
+                    {
+                        slot.SampleRate = sampleRate;
+                        slot.MaxBlockSize = maxBlock;
+                        slot.Error = "";
+                        slot.Wrapper = w;
+                        slot.Loading = false;
+                    }
+                }
+                if (!accepted)
+                {
+                    await w.DisposeAsync().ConfigureAwait(false);
+                    if (retry) await LoadIntoSlotAsync(slot, SampleRate, _maxBlockSize).ConfigureAwait(false);
+                    return;
+                }
                 Publish();
                 GD.Print($"[vst3] loaded '{slot.Name}' ({slot.Vendor}) rate={sampleRate:F0} Hz lat={w.LatencySamples} smp");
             }
@@ -500,33 +515,55 @@ namespace GuitarProGamer
             }
         }
 
+        public Task ClearAsync() => LoadConfigsAsync(null);
+
         public async Task LoadConfigsAsync(List<VstSlotConfig> configs)
         {
-            await ClearAsync().ConfigureAwait(false);
-            if (configs == null || configs.Count == 0 || _disposed) return;
-            foreach (var c in configs)
+            // Publish the entire new preset before awaiting any native calls. A later
+            // selection can retire all these slots, including those still loading.
+            var next = new List<Slot>();
+            if (configs != null)
             {
-                if (_disposed || string.IsNullOrWhiteSpace(c.Path)) continue;
-                byte[] state = null;
-                if (!string.IsNullOrEmpty(c.StateB64))
+                foreach (var c in configs)
                 {
-                    try { state = Convert.FromBase64String(c.StateB64); } catch { state = null; }
+                    if (string.IsNullOrWhiteSpace(c.Path)) continue;
+                    byte[] state = null;
+                    if (!string.IsNullOrEmpty(c.StateB64))
+                    {
+                        try { state = Convert.FromBase64String(c.StateB64); } catch (FormatException) { }
+                    }
+                    next.Add(new Slot
+                    {
+                        Path = c.Path, Name = string.IsNullOrWhiteSpace(c.Name) ? DefaultPluginName(c.Path) : c.Name,
+                        Enabled = c.Enabled, Loading = true, CachedState = state,
+                    });
                 }
-                await AddPluginAsync(c.Path, c.Name, c.Enabled, state).ConfigureAwait(false);
             }
-        }
 
-        public async Task ClearAsync()
-        {
-            List<Slot> old;
+            Slot[] old;
             lock (_gate)
             {
-                old = _slots.ToList();
+                if (_disposed) return;
+                old = _slots.ToArray();
+                foreach (var s in old) s.Disposed = true;
                 _slots.Clear();
+                _slots.AddRange(next);
+                Publish();
             }
-            foreach (var s in old) s.Disposed = true;
-            Publish();
-            foreach (var s in old) await DisposeSlotAsync(s).ConfigureAwait(false);
+            // Start every editor close on the UI thread, before the first await.
+            await Task.WhenAll(old.Select(DisposeSlotAsync)).ConfigureAwait(false);
+            foreach (var s in next)
+                if (!s.Disposed) await LoadIntoSlotAsync(s, SampleRate, _maxBlockSize).ConfigureAwait(false);
+        }
+
+        public static JsonObject Preset(bool bypass, IEnumerable<VstSlotConfig> configs) =>
+            new() { ["bypass"] = bypass, ["rack"] = ToJson(configs) };
+
+        public Task ApplyPresetAsync(JsonNode node)
+        {
+            var preset = node as JsonObject;
+            BypassBaseAmp = preset?["bypass"] is JsonValue value && value.TryGetValue<bool>(out var bypass) && bypass;
+            return LoadConfigsAsync(FromJson(preset?["rack"]));
         }
 
         public static JsonArray ToJson(IEnumerable<VstSlotConfig> configs)
@@ -557,7 +594,7 @@ namespace GuitarProGamer
                 if (item is not JsonObject o) continue;
                 string path = o["path"]?.ToString() ?? "";
                 if (string.IsNullOrWhiteSpace(path)) continue;
-                bool enabled = o["enabled"] == null || (o["enabled"].AsValue().TryGetValue<bool>(out bool b) ? b : true);
+                bool enabled = o["enabled"] is not JsonValue flag || !flag.TryGetValue<bool>(out bool b) || b;
                 list.Add(new VstSlotConfig
                 {
                     Path = path,
@@ -584,19 +621,16 @@ namespace GuitarProGamer
                 if (arr[i].Enabled && arr[i].IsReady) { any = true; break; }
             if (!any) return false;
 
-            if (_pingL.Length < frames)
-            {
-                int sz = Math.Max(frames, 4096);
-                _pingL = new float[sz]; _pingR = new float[sz];
-                _pongL = new float[sz]; _pongR = new float[sz];
-                _inPair[0] = _pingL; _inPair[1] = _pingR;
-                _outPair[0] = _pongL; _outPair[1] = _pongR;
-            }
+            bool processed = false;
+            for (int offset = 0; offset < frames; offset += Block)
+                processed |= ProcessBlock(arr, ioL, ioR, offset, Math.Min(frames - offset, Block));
+            return processed;
+        }
 
-            Array.Copy(ioL, 0, _pingL, 0, frames);
-            if (ioR != null) Array.Copy(ioR, 0, _pingR, 0, frames);
-            else Array.Copy(ioL, 0, _pingR, 0, frames);
-
+        bool ProcessBlock(Slot[] arr, float[] ioL, float[] ioR, int offset, int frames)
+        {
+            Array.Copy(ioL, offset, _inPair[0], 0, frames);
+            Array.Copy(ioR ?? ioL, offset, _inPair[1], 0, frames);
             float[][] curIn = _inPair;
             float[][] curOut = _outPair;
             bool processedAny = false;
@@ -605,13 +639,24 @@ namespace GuitarProGamer
             {
                 var slot = arr[i];
                 if (!slot.Enabled) continue;
-                var w = slot.Wrapper;
-                if (w == null || !w.IsReady) continue;
-                if (w.ProcessAudio(curIn, curOut, 2, frames))
+                Interlocked.Increment(ref slot.Processing);
+                try
                 {
-                    (curIn, curOut) = (curOut, curIn);
-                    processedAny = true;
+                    var w = slot.Wrapper;
+                    if (slot.Disposed || w == null || !w.IsReady) continue;
+                    if (w.ProcessAudio(curIn, curOut, 2, frames))
+                    {
+                        (curIn, curOut) = (curOut, curIn);
+                        processedAny = true;
+                    }
                 }
+                catch (Exception ex)
+                {
+                    slot.Error = ex.Message;
+                    slot.Enabled = false;
+                    Interlocked.Increment(ref _version);
+                }
+                finally { Interlocked.Decrement(ref slot.Processing); }
             }
 
             if (!processedAny) return false;
@@ -622,8 +667,8 @@ namespace GuitarProGamer
                 for (int i = 0; i < frames; i++)
                 {
                     float l = resL[i], r = resR[i];
-                    ioL[i] = float.IsFinite(l) ? l : 0f;
-                    ioR[i] = float.IsFinite(r) ? r : 0f;
+                    ioL[offset + i] = float.IsFinite(l) ? l : 0f;
+                    ioR[offset + i] = float.IsFinite(r) ? r : 0f;
                 }
             }
             else
@@ -631,7 +676,7 @@ namespace GuitarProGamer
                 for (int i = 0; i < frames; i++)
                 {
                     float m = (resL[i] + resR[i]) * 0.5f;
-                    ioL[i] = float.IsFinite(m) ? m : 0f;
+                    ioL[offset + i] = float.IsFinite(m) ? m : 0f;
                 }
             }
             return true;
@@ -646,8 +691,7 @@ namespace GuitarProGamer
                 try { s.Editor.Dispose(); } catch { }
                 s.Editor = null;
             }
-            var w = s.Wrapper;
-            s.Wrapper = null;
+            var w = await s.DetachAsync().ConfigureAwait(false);
             if (w != null)
             {
                 try { await w.DisposeAsync().ConfigureAwait(false); } catch { }

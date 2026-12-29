@@ -11,6 +11,8 @@ Practice Guitar Pro songs with a real guitar. Follow notes and chords down a 3D 
 3. Choose **Start lesson** for open strings, or open **Library** to pick a song. Use **Start here** for single-note tracks up to fret 5 that average at most 100 notes per minute.
 4. Choose **My level** to let the app select a track. You can override **Auto** for each song and level. **Preview** plays the recording or guide notes at normal speed and leaves your practice position intact.
 
+Selecting a preset restores its plugin chain. Presets without plugins clear the chain and enable the built-in amp. If the native host is unavailable, the built-in amp remains usable. To start without loading plugins, set `GPG_DISABLE_VST=1`. This preserves saved plugin settings.
+
 | Platform | Open after extracting |
 | --- | --- |
 | Linux x64 | Run `./GuitarProGamer.x86_64` from the extracted folder. |
@@ -69,7 +71,7 @@ godot-mono --path .               # or open the project in the Godot editor
 > **Arch/CachyOS note:** if `dotnet build` fails with *“Workload set version … has missing manifests”* (a broken system
 > workload install, unrelated to this project) either run `sudo dotnet workload repair`, or build with
 > `MSBuildEnableWorkloadResolver=false dotnet build` (the same variable works when launching Rider / Godot).
-> `NuGet.config` points to the offline `Godot.NET.Sdk` packages shipped with the `godot-mono` package.
+> The project adds the local Godot packages as a restore source when the Arch package directory exists.
 
 ## Controls
 
@@ -118,6 +120,7 @@ godot-mono --headless --path . res://scenes/SelfTest.tscn                      #
 godot-mono --headless --max-fps 120 --path . -- --converter-test
 godot-mono --headless --path . res://scenes/SelfTest.tscn -- "--convert=song.psarc --audio"
 godot-mono --headless --path . res://scenes/SelfTest.tscn -- --vst-smoke        # scan & smoke-test a locally installed VST3 plugin
+# With a desktop session, omit --headless and append --vst-editor to exercise the native editor.
 
 # simulated student feeding synthetic guitar audio through the real judge (needs a display; xvfb works)
 xvfb-run -a godot-mono --display-driver x11 --rendering-driver opengl3 --path . -- --simaudio --screen=game   # Challenge
