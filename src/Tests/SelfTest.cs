@@ -298,6 +298,164 @@ namespace GuitarProGamer
             DirAccess.RemoveAbsolute(dir);
         }
 
+        void AsioGameTimingChecks()
+        {
+            foreach (var (rate, size, skipped) in new[] {
+                (44100, 64, 17), (48000, 64, 18), (48000, 512, 3), (48000, 1024, 3),
+                (96000, 128, 18), (192000, 256, 18) })
+            {
+                var queue = new AsioGameQueue(rate, size);
+                var input = new Vector2[size];
+                var output = new Vector2[size];
+                input[0] = Vector2.One;
+                double predicted = queue.LatencySeconds;
+                int silent = 0;
+                for (; silent <= skipped; silent++)
+                {
+                    queue.WriteStereo(input, size);
+                    input[0] = Vector2.Zero;
+                    if (queue.Read(output) != 0) break;
+                }
+                double elapsed = (double)silent * size / rate;
+                Check(silent == skipped && output[0] == Vector2.One && predicted == elapsed &&
+                    queue.LatencySeconds == elapsed, $"ASIO impulse delay at {rate} Hz / {size}: {elapsed * 1000:F2} ms");
+            }
+
+            var batched = new AsioGameQueue(48000, 64);
+            var batch = new Vector2[1600];
+            var block = new Vector2[64];
+            batched.WriteStereo(batch, batch.Length);
+            batched.Read(block);
+            double delay = batched.LatencySeconds;
+            batched.Read(block);
+            Check(delay == .032 && batched.LatencySeconds == delay, "ASIO batch overfill counted without per-callback jitter");
+            while (batched.Available > 0) batched.Read(block);
+            batched.Read(block);
+            Check(!batched.Primed && batched.Underruns == 1 && batched.LatencySeconds == .024,
+                "ASIO underrun resets the delay estimate");
+            batched.WriteStereo(batch, 1280);
+            batched.Read(block);
+            Check(batched.Primed && batched.LatencySeconds == 1216.0 / 48000, "ASIO re-prime measures the new queue");
+            batched.WriteStereo(batch, 384);
+            batched.Read(block);
+            double adjusted = batched.LatencySeconds;
+            for (int i = 0; i < 1000; i++)
+            {
+                batched.WriteStereo(batch, block.Length);
+                batched.Read(block);
+            }
+            Check(adjusted > 1216.0 / 48000 && adjusted < delay && Math.Abs(batched.LatencySeconds - delay) < .0001,
+                "ASIO delay follows a sustained queue change smoothly");
+        }
+
+        void AsioChecks()
+        {
+            GD.Print("== asio");
+            AsioGameTimingChecks();
+            var formats = new[]
+            {
+                (AsioSampleType.Int16LSB, 1e-3f),
+                (AsioSampleType.Int24LSB, 1e-5f),
+                (AsioSampleType.Int32LSB, 1e-5f),
+                (AsioSampleType.Float32LSB, 1e-6f),
+                (AsioSampleType.Float64LSB, 1e-6f),
+                (AsioSampleType.Int32LSB16, 1e-3f),
+                (AsioSampleType.Int32LSB18, 1e-4f),
+                (AsioSampleType.Int32LSB20, 1e-4f),
+                (AsioSampleType.Int32LSB24, 1e-5f),
+                (AsioSampleType.Int16MSB, 1e-3f),
+                (AsioSampleType.Int24MSB, 1e-5f),
+                (AsioSampleType.Int32MSB, 1e-5f),
+                (AsioSampleType.Float32MSB, 1e-6f),
+            };
+            float[] input = { -1.0f, -0.5f, 0.0f, 0.25f, 0.99f };
+            foreach (var (fmt, tol) in formats)
+            {
+                int bps = AsioSampleConvert.BytesPerSample(fmt);
+                var raw = new byte[input.Length * bps];
+                var output = new float[input.Length];
+                AsioSampleConvert.WriteFromFloat(fmt, input, raw, input.Length);
+                AsioSampleConvert.ReadToFloat(fmt, raw, output, input.Length);
+                bool ok = Enumerable.Range(0, input.Length).All(i => Math.Abs(output[i] - input[i]) <= tol);
+                Check(ok, $"asio sample round trip {fmt}");
+            }
+
+            var ring = new AsioRingBuffer(4);
+            ring.WriteMono(new[] { 0.1f, 0.2f, 0.3f }, 3);
+            var outBuf = new Vector2[2];
+            int got = ring.Read(outBuf, 2);
+            Check(got == 2 && Math.Abs(outBuf[0].X - 0.1f) < 1e-6f && Math.Abs(outBuf[1].Y - 0.2f) < 1e-6f, "asio ring partial read");
+            ring.WriteStereo(new[] { 0.4f, 0.5f, 0.6f, 0.7f }, new[] { -0.4f, -0.5f, -0.6f, -0.7f }, 4);
+            Check(ring.Dropped == 1, "asio ring overflow counts dropped frames");
+            var wrap = new Vector2[4];
+            got = ring.Read(wrap, 4);
+            Check(got == 4 && Math.Abs(wrap[0].X - 0.3f) < 1e-6f && Math.Abs(wrap[1].X - 0.4f) < 1e-6f &&
+                Math.Abs(wrap[1].Y + 0.4f) < 1e-6f && Math.Abs(wrap[3].X - 0.6f) < 1e-6f, "asio ring wrap-around stereo");
+            ring.Clear();
+            Check(ring.Dropped == 0 && ring.Read(wrap, 4) == 0, "asio ring clear");
+
+            var chans = new[]
+            {
+                new AsioChannelDesc(0, true, "Analogue 1", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(1, true, "Analogue 2", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(2, true, "SPDIF L", AsioSampleType.Int32LSB, 1),
+            };
+            var choices = AsioChannelChoice.BuildInputChoices(chans);
+            Check(choices.Count == 4 && choices[0].Id == "0" && choices[2].Id == "2" && choices[3].Id == "0+1", "asio channel choices mono and stereo pairs");
+            var pair = AsioChannelChoice.Resolve(chans, "0+1");
+            Check(pair.IsStereo && pair.Left == 0 && pair.Right == 1, "asio channel resolve stereo pair");
+            var fallback = AsioChannelChoice.Resolve(chans, "99");
+            Check(!fallback.IsStereo && fallback.Left == 0 && fallback.Id == "0", "asio channel resolve out-of-range fallback");
+            var badPair = AsioChannelChoice.Resolve(chans, "1+9");
+            Check(!badPair.IsStereo && badPair.Left == 0, "asio channel resolve invalid pair fallback");
+
+            var outMono = AsioChannelChoice.BuildOutputChoices(new[] { new AsioChannelDesc(0, false, "Mono Out", AsioSampleType.Int32LSB, 0) });
+            Check(outMono.Count == 1 && outMono[0].Id == "0" && !outMono[0].IsStereo, "asio output choices single mono");
+            var outDescs = new[]
+            {
+                new AsioChannelDesc(0, false, "Out 1", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(1, false, "Out 2", AsioSampleType.Int32LSB, 0),
+                new AsioChannelDesc(2, false, "Out 3", AsioSampleType.Int32LSB, 1),
+                new AsioChannelDesc(3, false, "Out 4", AsioSampleType.Int32LSB, 1),
+            };
+            var outPairs = AsioChannelChoice.BuildOutputChoices(outDescs);
+            Check(outPairs.Count == 2 && outPairs[0].Id == "0+1" && outPairs[1].Id == "2+3", "asio output choices stereo pairs");
+            var outFallback = AsioChannelChoice.ResolveOutput(outDescs, "9+10");
+            Check(outFallback.IsStereo && outFallback.Left == 0 && outFallback.Right == 1 && outFallback.Id == "0+1", "asio output resolve fallback");
+
+            foreach (double sr in new[] { 44100.0, 48000.0, 96000.0 })
+            {
+                foreach (string preset in new[] { "Clean", "Crunch", "Metal" })
+                {
+                    var dsp = new AmpDsp();
+                    dsp.Prepare(sr);
+                    var prm = new System.Collections.Generic.Dictionary<string, double>();
+                    foreach (var p in AudioEngine.Params) prm[p.key] = p.def;
+                    foreach (var kv in AudioEngine.Presets[preset]) prm[kv.Key] = kv.Value;
+                    dsp.SetParams(prm, false);
+                    var inL = new float[2048];
+                    var outL = new float[2048];
+                    var outR = new float[2048];
+                    for (int i = 0; i < inL.Length; i++) inL[i] = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 110.0 * i / sr));
+                    dsp.Process(inL, null, 1, outL, outR, inL.Length);
+                    bool bounded = true;
+                    float peak = 0f;
+                    for (int i = 0; i < outL.Length; i++)
+                    {
+                        if (!float.IsFinite(outL[i]) || !float.IsFinite(outR[i]) || MathF.Abs(outL[i]) > 0.9501f || MathF.Abs(outR[i]) > 0.9501f)
+                            bounded = false;
+                        peak = MathF.Max(peak, MathF.Max(MathF.Abs(outL[i]), MathF.Abs(outR[i])));
+                    }
+                    Check(bounded && peak > 0.01f, $"amp dsp {preset} at {sr} Hz bounded peak={peak:F3}");
+
+                    dsp.SetMuted(true);
+                    dsp.Process(inL, null, 1, outL, outR, inL.Length);
+                    float tailPeak = MathF.Max(MathF.Abs(outL[^1]), MathF.Abs(outR[^1]));
+                    Check(tailPeak < 1e-4f, $"amp dsp {preset} mute ramp at {sr} Hz");
+                }
+            }
+        }
+
         void AttackChecks()
         {
             GD.Print("== repeated notes");
@@ -505,19 +663,33 @@ namespace GuitarProGamer
                 Check(r != null && !r.Quiet && Math.Abs(r.F - 220.0) < 2.0 && r.Rms > 0.1,
                     $"analyzer live single note at {sr} Hz (F={r?.F:F1})");
 
-                var chordBuf = new float[8192];
-                for (int i = 0; i < chordBuf.Length; i++)
+                void CheckLiveChord(double rate, double[] targets, double[] signal, bool chord, string label)
                 {
-                    double v = 0;
-                    foreach (double f0 in emFreqs) v += 0.05 * Math.Sin(2 * Math.PI * f0 * i / sr);
-                    chordBuf[i] = (float)v;
+                    int length = 4096 * Dsp.SpectrumDecimation(rate);
+                    var samples = System.Buffers.ArrayPool<float>.Shared.Rent(length + 1);
+                    // An oversized rented array must never contribute its unused tail.
+                    Array.Clear(samples);
+                    for (int i = 0; i < length; i++)
+                        foreach (double f in signal)
+                            samples[i] += (float)(0.05 * Math.Sin(2 * Math.PI * f * i / rate));
+                    ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = samples, Length = length, Pooled = true,
+                        YinLength = length / 2, Fs = rate, Gate = 0.004, Freqs = targets.ToList() });
+                    AnalysisResult result = null;
+                    for (int t = 0; t < 100 && result == null; t++) { System.Threading.Thread.Sleep(5); result = ana.Take("live"); }
+                    Check(result?.Heard != null && !result.Quiet && result.Heard.All(b => b) &&
+                        LiveMonitor.IsPolyphonicChord(result.F, targets, result.Heard, out _) == chord,
+                        $"analyzer live {label} at {rate} Hz (YIN={result?.F:F1})");
                 }
-                ana.Submit(new AnalysisJob { Id = "live", Kind = "live", X = chordBuf, YinLength = 4096, Fs = sr, Gate = 0.004, Freqs = emFreqs.ToList() });
-                r = null;
-                for (int t = 0; t < 100 && r == null; t++) { System.Threading.Thread.Sleep(5); r = ana.Take("live"); }
-                Check(r != null && !r.Quiet && r.Heard != null && r.Heard.Count(b => b) == 6 &&
-                    LiveMonitor.IsPolyphonicChord(r.F, emFreqs, r.Heard, out _),
-                    $"analyzer live chord at {sr} Hz");
+
+                double[] a5 = { 110.0, 164.81, 220.0 };
+                double[] harmonics = { 82.41, 164.82, 247.23, 329.64 };
+                foreach (double rate in new[] { 44100.0, 48000.0, 96000.0, 192000.0 })
+                {
+                    CheckLiveChord(rate, emFreqs, emFreqs, true, "Em");
+                    CheckLiveChord(rate, a5, a5, true, "A5");
+                    CheckLiveChord(rate, a5, new[] { 55.0, 110.0, 165.0, 220.0 }, false, "low A with harmonics");
+                    CheckLiveChord(rate, harmonics, harmonics, false, "single E with harmonics");
+                }
             }
             finally { ana.Stop(); }
         }
@@ -673,6 +845,7 @@ namespace GuitarProGamer
             SongFolderChecks();
             TuningChecks();
             NavChecks();
+            AsioChecks();
             LiveMonitorChecks();
             AttackChecks();
             RepeatedTargetChecks();
@@ -737,6 +910,129 @@ namespace GuitarProGamer
             var sp = Dsp.ComputeSpectrum(chord, fs);
             Check(Dsp.NotesHeard(sp, notes), "chord notes heard");
             Check(!Dsp.NotesHeard(sp, new[] { 466.16 }), "absent note not heard");
+            double fs96 = 96000;
+            foreach (double f0 in new[] { 82.41, 110.0, 329.63 })
+            {
+                var x = new float[8192];
+                for (int i = 0; i < x.Length; i++) x[i] = (float)(0.3 * Math.Sin(2 * Math.PI * f0 * i / fs96) + 0.1 * Math.Sin(4 * Math.PI * f0 * i / fs96));
+                double est = Dsp.Yin(x, fs96);
+                Check(Math.Abs(est / f0 - 1) < 0.01, $"yin 96kHz {f0} Hz -> {est:F2}");
+            }
+            var chord96 = new float[16384];
+            foreach (var n in notes) for (int i = 0; i < chord96.Length; i++) chord96[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * i / fs96));
+            var sp96 = Dsp.ComputeSpectrum(chord96, fs96);
+            Check(Math.Abs(sp96.Df - 5.86) < 0.05 && Dsp.NotesHeard(sp96, notes), $"quiet E chord heard at 96kHz (df={sp96.Df:F2})");
+            Check(!Dsp.NotesHeard(sp96, new[] { 466.16 }), "absent note not heard at 96kHz");
+
+            var weakRoot = new float[16384];
+            for (int i = 0; i < weakRoot.Length; i++)
+            {
+                double t = i / fs96;
+                weakRoot[i] += (float)(0.00028 * Math.Sin(2 * Math.PI * 82.41 * t)
+                    + 0.004 * Math.Sin(2 * Math.PI * 164.82 * t)
+                    + 0.003 * Math.Sin(2 * Math.PI * 247.23 * t));
+                foreach (var n in notes.Skip(1)) weakRoot[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * t));
+            }
+            Check(Dsp.NotesHeard(Dsp.ComputeSpectrum(weakRoot, fs96), notes), "weak-fundamental low E2 chord accepted via harmonics");
+
+            var missingRoot = new float[16384];
+            for (int i = 0; i < missingRoot.Length; i++)
+            {
+                double t = i / fs96;
+                foreach (var n in notes.Skip(1)) missingRoot[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * t));
+            }
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(missingRoot, fs96), notes), "missing-root chord still rejected");
+            foreach (double sr in new[] { 88200.0, 176400.0, 192000.0 })
+            {
+                int mult = Math.Max(1, Dsp.SpectrumDecimation(sr) / 2);
+                var yx = new float[4096 * mult];
+                for (int i = 0; i < yx.Length; i++) yx[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 110.0 * i / sr) + 0.1 * Math.Sin(4 * Math.PI * 110.0 * i / sr));
+                double est = Dsp.Yin(yx, sr);
+                Check(Math.Abs(est / 110.0 - 1) < 0.01, $"yin {sr} Hz 110 Hz -> {est:F2}");
+
+                var cx = new float[8192 * mult];
+                foreach (var n in notes) for (int i = 0; i < cx.Length; i++) cx[i] += (float)(0.008 * Math.Sin(2 * Math.PI * n * i / sr));
+                var csp = Dsp.ComputeSpectrum(cx, sr);
+                Check(csp.Df >= 5.3 && csp.Df <= 5.9 && Dsp.NotesHeard(csp, notes), $"chord heard at {sr} Hz (df={csp.Df:F2})");
+            }
+
+            // Realistic rich 6-string guitar chord (harmonics 1..5, +-28c fretting detune, background noise).
+            var rnd = new Random(42);
+            float[] MakeChord(double[] targetFreqs, double sr, double detuneCents = 0)
+            {
+                var buf = new float[8192];
+                for (int i = 0; i < buf.Length; i++)
+                {
+                    double t = i / sr;
+                    double v = 0.0005 * (rnd.NextDouble() * 2 - 1);
+                    for (int s = 0; s < targetFreqs.Length; s++)
+                    {
+                        double sign = s % 2 == 0 ? 1.0 : -1.0;
+                        double f = targetFreqs[s] * Math.Pow(2.0, sign * detuneCents / 1200.0);
+                        for (int h = 1; h <= 5; h++)
+                            v += (0.015 / h) * Math.Sin(2 * Math.PI * f * h * t);
+                    }
+                    buf[i] = (float)v;
+                }
+                return buf;
+            }
+            double[] gMaj = { 98.00, 123.47, 146.83, 196.00, 246.94, 392.00 };
+            double[] eMin = { 82.41, 123.47, 164.81, 196.00, 246.94, 329.63 };
+            double[] eMaj = { 82.41, 123.47, 164.81, 207.65, 246.94, 329.63 };
+            double[] aMin = { 110.00, 164.81, 220.00, 261.63, 329.63 };
+            double[] dMaj = { 146.83, 220.00, 293.66, 369.99 };
+            Check(Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(gMaj, 48000, 28), 48000), gMaj), "rich detuned G chord accepted");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(eMin, 48000), 48000), eMaj), "Em rejected against E major");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(aMin, 48000), 48000), eMin), "Am rejected against Em");
+            Check(!Dsp.NotesHeard(Dsp.ComputeSpectrum(MakeChord(gMaj, 48000), 48000), dMaj), "G rejected against D major");
+
+            // Verify ThreadStatic scratch reuse produces identical results across lengths and never bleeds into silence.
+            var yin96 = new float[16384];
+            for (int i = 0; i < yin96.Length; i++) yin96[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 110.0 * i / 96000.0));
+            var yin48 = new float[4096];
+            for (int i = 0; i < yin48.Length; i++) yin48[i] = (float)(0.3 * Math.Sin(2 * Math.PI * 329.63 * i / 48000.0));
+            var silence48 = new float[4096];
+            double y96a = Dsp.Yin(yin96, 96000.0);
+            double y48a = Dsp.Yin(yin48, 48000.0);
+            double ySil = Dsp.Yin(silence48, 48000.0);
+            double y96b = Dsp.Yin(yin96, 96000.0);
+            double y48b = Dsp.Yin(yin48, 48000.0);
+            Check(Math.Abs(y96a - y96b) < 1e-6 && Math.Abs(y48a - y48b) < 1e-6 && ySil == 0.0 &&
+                Math.Abs(y96a / 110.0 - 1.0) < 0.01 && Math.Abs(y48a / 329.63 - 1.0) < 0.01, "dsp yin scratch reuse clean across sizes and silence");
+
+            float[] magReuse = null;
+            var spReuse96 = Dsp.ComputeSpectrumInto(chord96.AsSpan(), 96000.0, ref magReuse);
+            bool sp96Ok = Dsp.NotesHeard(spReuse96, notes);
+            var spReuse48 = Dsp.ComputeSpectrumInto(chord.AsSpan(), 48000.0, ref magReuse);
+            bool sp48Ok = Dsp.NotesHeard(spReuse48, notes);
+            var spReuseSil = Dsp.ComputeSpectrumInto(new float[8192].AsSpan(), 48000.0, ref magReuse);
+            bool spSilOk = !Dsp.NotesHeard(spReuseSil, notes) && spReuseSil.Mag.All(v => v < 1e-7f);
+            var spReuse96b = Dsp.ComputeSpectrumInto(chord96.AsSpan(), 96000.0, ref magReuse);
+            Check(sp96Ok && sp48Ok && spSilOk && Dsp.NotesHeard(spReuse96b, notes) &&
+                Math.Abs(spReuse96b.Df - spReuse96.Df) < 1e-6, "dsp spectrum scratch reuse clean across sizes and silence");
+
+            var snapEng = new AudioEngine();
+            try
+            {
+                var chunk = new Vector2[5000];
+                for (int i = 0; i < chunk.Length; i++) { float v = (i % 1000) * 0.001f; chunk[i] = new Vector2(v, v); }
+                snapEng.PushInput(chunk);
+                var preRef = snapEng.Snapshot("in", 4096);
+                var preCopy = new float[4096];
+                int preGot = snapEng.CopySnapshot("in", preCopy, 4096);
+                Check(preGot == 4096 && preCopy.SequenceEqual(preRef), "audio CopySnapshot matches Snapshot before wrap");
+
+                for (int k = 0; k < 7; k++)
+                {
+                    for (int i = 0; i < chunk.Length; i++) { float v = ((k * 5000 + i) % 1000) * 0.001f; chunk[i] = new Vector2(v, v); }
+                    snapEng.PushInput(chunk);
+                }
+                var postRef = snapEng.Snapshot("in", 8192);
+                var postCopy = new float[8192];
+                int postGot = snapEng.CopySnapshot("in", postCopy, 8192);
+                Check(postGot == 8192 && postCopy.SequenceEqual(postRef), "audio CopySnapshot matches Snapshot after wrap");
+            }
+            finally { snapEng.Free(); }
             GD.Print("== misc");
             Check(I18n.Sprintf("%d pts · %+.0f ms · %s · 100%%", 42, -3.4, "x") == "42 pts · -3 ms · x · 100%", "sprintf");
             Check(Chords.IdentifyChord(new() { 40, 47, 52, 56, 59, 64 }) == "E", "identify E");

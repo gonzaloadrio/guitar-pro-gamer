@@ -340,7 +340,7 @@ namespace GuitarProGamer
                     }
                 }
                 int baseWin = _jobFreqs.Count >= 2 ? 8192 : 4096;
-                var buf = app.Eng.Snapshot("in", baseWin);
+                var (buf, len) = app.Eng.RentSnapshotWindow("in", baseWin);
                 double rate = app.Eng.MixRate();
                 double gate = Math.Max(app.Judge.Gate(), 0.004);
                 app.Ana.Submit(new AnalysisJob
@@ -348,7 +348,8 @@ namespace GuitarProGamer
                     Id = "live",
                     Kind = "live",
                     X = buf,
-                    YinLength = Math.Min(buf.Length, 4096),
+                    Length = len, Pooled = true,
+                    YinLength = app.Eng.WindowSize(4096),
                     Fs = rate,
                     Gate = gate,
                     Freqs = _jobFreqs

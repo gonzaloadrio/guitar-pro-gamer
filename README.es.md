@@ -11,6 +11,8 @@ las notas y los acordes bajan por un mástil de neón hacia el plano de golpeo, 
 * Ampli con presets, afinador guiado, entrenador de cambios de acordes, espectrograma, repetición de compases, velocidad y audio de fondo en canciones convertidas.
 * Idiomas: inglés y español (en Ajustes).
 
+En Windows de 64 bits también puedes cambiar **Controlador de audio** a **ASIO** en **Ajustes** para usar ASIO full-duplex de baja latencia (selección de canales de entrada y salida, ampli DSP en C# en tiempo real, puente para metrónomo/acompañamiento y panel de control nativo).
+
 ## Cómo importar canciones
 
 Si tienes un ZIP, descomprímelo primero. Para probar una canción, arrastra un archivo de Guitar Pro a la ventana. La aplicación lo copia en la biblioteca y lo abre.
@@ -75,7 +77,7 @@ Ocultar una canción conserva el archivo. Enviar a la papelera solo afecta al ar
 |---|---|
 | `Core/` | `Cfg` (ajustes y progreso en JSON), `I18n` / `I18nEs` (traducciones y formateador tipo printf) |
 | `Songs/` | modelo de canción, lectores de Guitar Pro (`GpBinary`, `GpifReader`), `TrackBuilder`, acordes, catálogo, `.rsong` |
-| `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
+| `Audio/` | `AudioEngine` (cadena del ampli en buses de Godot), `AmpDsp` / `AsioSamples` / `AsioNative` / `AsioSession` (ASIO full-duplex opcional en Win64), `Dsp` (FFT, YIN), `Analyzer` (hilo), `SynthBank` (metrónomo y nota guía) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (puntúa lo que tocas), utilidades de acordes |
 | `Convert/` | lector de `.psarc`, lector de arreglos XML / SNG, decodificador integrado `WemDecoder` (`.wem` → `.ogg`) y conversor |
 | `Ui/` | `Main` (raíz), `Highway3D` (el mástil 3D), `HudOverlay`, `GameScreen`, menú / biblioteca / resultados, diálogos |
