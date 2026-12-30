@@ -266,11 +266,11 @@ namespace GuitarProGamer
         }
 
         /// <summary>Returns "" if all is well, or an error message.</summary>
-        public string Start(string inputDev, string outputDev, string driverMode = DriverDefault, string asioChannel = "0", string asioOutChannel = "0+1")
+        public string Start(string inputDev, string outputDev, string driverMode = DriverDefault, string asioChannel = "0", string asioOutChannel = "0+1", int preferredBuffer = 128, int preferredSampleRate = 48000)
         {
             Stop();
             FramesIn = 0; AbsMaxIn = 0.0;
-            GD.Print($"[audio] start: mode='{driverMode}' requested input='{inputDev}' output='{outputDev}' ch='{asioChannel}' outCh='{asioOutChannel}'");
+            GD.Print($"[audio] start: mode='{driverMode}' requested input='{inputDev}' output='{outputDev}' ch='{asioChannel}' outCh='{asioOutChannel}' buf={preferredBuffer} rate={preferredSampleRate}");
 
             if (driverMode == DriverAsio && AsioSession.IsSupported)
             {
@@ -345,6 +345,8 @@ namespace GuitarProGamer
                         OutputDevice = outputDev,
                         OutputChannelSpec = string.IsNullOrWhiteSpace(asioOutChannel) ? "0+1" : asioOutChannel,
                         EnableOutput = true,
+                        PreferredBufferSize = preferredBuffer,
+                        PreferredSampleRate = preferredSampleRate,
                     },
                     rate =>
                     {

@@ -79,9 +79,11 @@ namespace GuitarProGamer
             string dout = s.IsAsioSelected ? "" : (!s.OutBox.Disabled && s.OutBox.ItemCount > 0 && s.OutBox.Selected >= 0 ? s.OutBox.GetItemText(s.OutBox.Selected) : "");
             string asioCh = s.SelectedAsioChannel;
             string asioOutCh = s.SelectedAsioOutputChannel;
-            string err = app.Eng.Start(din, dout, mode, asioCh, asioOutCh);
+            int prefBuf = s.SelectedBufferSize;
+            int prefRate = s.SelectedSampleRate;
+            string err = app.Eng.Start(din, dout, mode, asioCh, asioOutCh, prefBuf, prefRate);
             s.RefreshAsioChannels();
-            GD.Print($"[audio] mode={mode} input={din} output={dout} ch={asioCh} outCh={asioOutCh} result={(err == "" ? "OK" : err)}");
+            GD.Print($"[audio] mode={mode} input={din} output={dout} ch={asioCh} outCh={asioOutCh} buf={prefBuf} rate={prefRate} result={(err == "" ? "OK" : err)}");
             app.Game.PowerBtn.SetPressedNoSignal(err == "");
             WarnAudio = err == "" ? "" : I18n.F("⚠ %s Check the settings (gear).", err);
             UpdateWarn();

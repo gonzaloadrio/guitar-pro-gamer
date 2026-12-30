@@ -282,8 +282,8 @@ namespace GuitarProGamer
         OptionButton _guitarTuning;
         readonly List<int[]> _guitarTunings = new();
         bool _fillingTuning;
-        public OptionButton DriverBox, InBox, AsioChanBox, OutBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec;
-        Control _asioRow; Button _asioPanelBtn;
+        public OptionButton DriverBox, InBox, AsioChanBox, OutBox, JackBufBox, JackRateBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec;
+        Control _asioRow, _jackFormatRow; Button _asioPanelBtn;
         readonly List<string> _asioChanIds = new();
         readonly List<string> _asioOutChanIds = new();
         bool _filling, _hasAsioDrivers, _hasJackDevices;
@@ -319,6 +319,14 @@ namespace GuitarProGamer
         public string SelectedAsioOutputChannel => IsAsioSelected && OutBox != null && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count
             ? _asioOutChanIds[OutBox.Selected]
             : Cfg.GetS("asio_out_ch", "0+1");
+
+        public int SelectedBufferSize => IsJackSelected && JackBufBox != null && JackBufBox.Selected >= 0 && JackBufBox.Selected < JackSession.StandardBufferSizes.Length
+            ? JackSession.StandardBufferSizes[JackBufBox.Selected]
+            : Cfg.GetI("jack_buf", 128);
+
+        public int SelectedSampleRate => IsJackSelected && JackRateBox != null && JackRateBox.Selected >= 0 && JackRateBox.Selected < JackSession.StandardSampleRates.Length
+            ? JackSession.StandardSampleRates[JackRateBox.Selected]
+            : Cfg.GetI("jack_rate", 48000);
 
         public SettingsDialog(Main a) : base(a, I18n.T("Settings"), new Vector2(780, 0))
         {
@@ -375,6 +383,10 @@ namespace GuitarProGamer
                             Cfg.Set("jack_in_ch", _asioChanIds[AsioChanBox.Selected], false);
                         if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
                             Cfg.Set("jack_out_dev", OutBox.GetItemText(OutBox.Selected), false);
+                        if (JackBufBox != null && JackBufBox.Selected >= 0 && JackBufBox.Selected < JackSession.StandardBufferSizes.Length)
+                            Cfg.Set("jack_buf", JackSession.StandardBufferSizes[JackBufBox.Selected], false);
+                        if (JackRateBox != null && JackRateBox.Selected >= 0 && JackRateBox.Selected < JackSession.StandardSampleRates.Length)
+                            Cfg.Set("jack_rate", JackSession.StandardSampleRates[JackRateBox.Selected], false);
                     }
                     _lastMode = SelectedDriverMode;
                     _filling = true;
@@ -397,6 +409,22 @@ namespace GuitarProGamer
             }
             FillDevices();
             audio.AddChild(Labeled("Audio output", OutBox));
+            if (JackSession.IsSupported)
+            {
+                JackBufBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(140, 36) };
+                foreach (int sz in JackSession.StandardBufferSizes)
+                    JackBufBox.AddItem(sz > 0 ? I18n.F("%d samples", sz) : I18n.T("Auto (system)"));
+                JackBufBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
+
+                JackRateBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(140, 36) };
+                foreach (int sr in JackSession.StandardSampleRates)
+                    JackRateBox.AddItem(sr > 0 ? $"{sr / 1000.0:0.#} kHz" : I18n.T("Auto (system)"));
+                JackRateBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
+
+                _jackFormatRow = Labeled("Buffer / sample rate", UiSkin.Row(JackBufBox, JackRateBox));
+                audio.AddChild(_jackFormatRow);
+                FillJackFormat();
+            }
             var lat = UiSkin.Slider(0, 200, Cfg.GetD("latency_ms", 30), 1, 200);
             lat.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var lv = UiSkin.Lbl($"{(int)Cfg.GetD("latency_ms", 30)} ms", 14, Stage.Paper);
@@ -469,6 +497,10 @@ namespace GuitarProGamer
                     Cfg.Set("jack_in_ch", _asioChanIds[AsioChanBox.Selected], false);
                 if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
                     Cfg.Set("jack_out_dev", OutBox.GetItemText(OutBox.Selected), false);
+                if (JackBufBox != null && JackBufBox.Selected >= 0 && JackBufBox.Selected < JackSession.StandardBufferSizes.Length)
+                    Cfg.Set("jack_buf", JackSession.StandardBufferSizes[JackBufBox.Selected], false);
+                if (JackRateBox != null && JackRateBox.Selected >= 0 && JackRateBox.Selected < JackSession.StandardSampleRates.Length)
+                    Cfg.Set("jack_rate", JackSession.StandardSampleRates[JackRateBox.Selected], false);
             }
             else
             {
@@ -578,6 +610,7 @@ namespace GuitarProGamer
 
         public void RefreshAsioChannels()
         {
+            if (_jackFormatRow != null) _jackFormatRow.Visible = IsJackSelected;
             if (!HasAltDriver || _asioRow == null) return;
             _asioRow.Visible = IsDuplexSelected;
             if (!IsDuplexSelected) return;
@@ -665,6 +698,25 @@ namespace GuitarProGamer
             finally { _filling = prevFilling; }
         }
 
+        void FillJackFormat()
+        {
+            if (JackBufBox == null || JackRateBox == null) return;
+            bool prev = _filling;
+            _filling = true;
+            try
+            {
+                int wantBuf = Cfg.GetI("jack_buf", 128);
+                int bufIdx = Array.IndexOf(JackSession.StandardBufferSizes, wantBuf);
+                JackBufBox.Select(bufIdx >= 0 ? bufIdx : 1);
+
+                int wantRate = Cfg.GetI("jack_rate", 48000);
+                int rateIdx = Array.IndexOf(JackSession.StandardSampleRates, wantRate);
+                JackRateBox.Select(rateIdx >= 0 ? rateIdx : 1);
+            }
+            finally { _filling = prev; }
+            if (_jackFormatRow != null) _jackFormatRow.Visible = IsJackSelected;
+        }
+
         public void FillDevices()
         {
             _filling = true;
@@ -680,6 +732,7 @@ namespace GuitarProGamer
                 }
                 FillInputDevices();
                 FillOutputDevices();
+                FillJackFormat();
             }
             finally { _filling = false; }
             RefreshAsioChannels();

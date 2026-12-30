@@ -44,6 +44,7 @@ namespace GuitarProGamer
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int DisconnectFn(IntPtr client, [MarshalAs(UnmanagedType.LPUTF8Str)] string sourcePort, [MarshalAs(UnmanagedType.LPUTF8Str)] string destinationPort);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint GetSampleRateFn(IntPtr client);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate uint GetBufferSizeFn(IntPtr client);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SetBufferSizeFn(IntPtr client, uint nframes);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PortGetLatencyRangeFn(IntPtr port, int mode, out JackLatencyRange range);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void FreeFn(IntPtr ptr);
 
@@ -76,6 +77,7 @@ namespace GuitarProGamer
         static DisconnectFn _disconnect;
         static GetSampleRateFn _getSampleRate;
         static GetBufferSizeFn _getBufferSize;
+        static SetBufferSizeFn _setBufferSize;
         static PortGetLatencyRangeFn _portGetLatencyRange;
         static FreeFn _free;
 
@@ -116,6 +118,9 @@ namespace GuitarProGamer
                         _disconnect = Bind<DisconnectFn>(handle, "jack_disconnect");
                         _getSampleRate = Bind<GetSampleRateFn>(handle, "jack_get_sample_rate");
                         _getBufferSize = Bind<GetBufferSizeFn>(handle, "jack_get_buffer_size");
+                        _setBufferSize = NativeLibrary.TryGetExport(handle, "jack_set_buffer_size", out IntPtr setBufSym)
+                            ? Marshal.GetDelegateForFunctionPointer<SetBufferSizeFn>(setBufSym)
+                            : null;
                         _portGetLatencyRange = Bind<PortGetLatencyRangeFn>(handle, "jack_port_get_latency_range");
                         _free = Bind<FreeFn>(handle, "jack_free");
                         _lib = handle;
@@ -151,6 +156,7 @@ namespace GuitarProGamer
         public static int Disconnect(IntPtr client, string src, string dst) => _disconnect(client, src, dst);
         public static uint GetSampleRate(IntPtr client) => _getSampleRate(client);
         public static uint GetBufferSize(IntPtr client) => _getBufferSize(client);
+        public static int SetBufferSize(IntPtr client, uint nframes) => _setBufferSize != null && client != IntPtr.Zero ? _setBufferSize(client, nframes) : -1;
         public static void PortGetLatencyRange(IntPtr port, int mode, out JackLatencyRange range) => _portGetLatencyRange(port, mode, out range);
 
         public static string[] GetPorts(IntPtr client, string pattern, string typePattern, ulong flags)

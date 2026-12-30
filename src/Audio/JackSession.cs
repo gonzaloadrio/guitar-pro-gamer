@@ -17,6 +17,8 @@ namespace GuitarProGamer
         public string OutputDevice = "";
         public string OutputChannelSpec = "0+1";
         public bool EnableOutput = true;
+        public int PreferredBufferSize = 128;
+        public int PreferredSampleRate = 48000;
     }
 
     /// <summary>Full-duplex real-time JACK / PipeWire audio session for Linux (equivalent to AsioSession on Windows).</summary>
@@ -95,6 +97,18 @@ namespace GuitarProGamer
         }
 
         // ---------------------------------------------------------------- pure port grouping helpers
+
+        public static readonly int[] StandardBufferSizes = { 64, 128, 256, 512, 0 };
+        public static readonly int[] StandardSampleRates = { 44100, 48000, 96000, 0 };
+
+        /// <summary>Builds the PIPEWIRE_LATENCY override ("buf/rate"), or null when both settings are Auto (0).</summary>
+        public static string BuildPipeWireLatencySpec(int preferredBufferSize, int preferredSampleRate)
+        {
+            if (preferredBufferSize <= 0 && preferredSampleRate <= 0) return null;
+            int buf = preferredBufferSize > 0 ? preferredBufferSize : 128;
+            int rate = preferredSampleRate > 0 ? preferredSampleRate : 48000;
+            return $"{buf}/{rate}";
+        }
 
         /// <summary>Groups full JACK port names ("client:port") by client name, preserving port order.</summary>
         public static List<JackDeviceGroup> GroupPorts(IEnumerable<string> portNames)
@@ -175,7 +189,19 @@ namespace GuitarProGamer
             _resetRequested = 0;
             _latenciesChanged = 0;
 
-            IntPtr client = JackNative.ClientOpen("GuitarProGamer", JackNative.JackNoStartServer, out int status);
+            IntPtr client;
+            int status;
+            string latSpec = BuildPipeWireLatencySpec(config.PreferredBufferSize, config.PreferredSampleRate);
+            string prevPwLatency = System.Environment.GetEnvironmentVariable("PIPEWIRE_LATENCY");
+            try
+            {
+                if (latSpec != null) System.Environment.SetEnvironmentVariable("PIPEWIRE_LATENCY", latSpec);
+                client = JackNative.ClientOpen("GuitarProGamer", JackNative.JackNoStartServer, out status);
+            }
+            finally
+            {
+                if (latSpec != null) System.Environment.SetEnvironmentVariable("PIPEWIRE_LATENCY", prevPwLatency);
+            }
             if (client == IntPtr.Zero)
                 return $"Could not connect to JACK / PipeWire server (status {status}).";
             _client = client;
@@ -184,6 +210,12 @@ namespace GuitarProGamer
             {
                 double rate = JackNative.GetSampleRate(client);
                 int bufSize = (int)JackNative.GetBufferSize(client);
+                if (config.PreferredBufferSize > 0 && bufSize != config.PreferredBufferSize)
+                {
+                    // Fallback for classic JACK2 (jackd), where PIPEWIRE_LATENCY is ignored.
+                    if (JackNative.SetBufferSize(client, (uint)config.PreferredBufferSize) == 0)
+                        bufSize = (int)JackNative.GetBufferSize(client);
+                }
                 if (rate <= 0) rate = 48000.0;
                 if (bufSize <= 0) bufSize = 128;
                 Volatile.Write(ref _sampleRate, rate);

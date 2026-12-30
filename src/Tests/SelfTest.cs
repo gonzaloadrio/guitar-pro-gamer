@@ -500,6 +500,11 @@ namespace GuitarProGamer
 
             var emptyDescs = JackSession.BuildChannelDescs(new JackDeviceGroup("empty", Array.Empty<string>()), true);
             Check(emptyDescs.Length == 0 && JackSession.GroupPorts(null).Count == 0, "jack helpers handle empty inputs");
+            Check(JackSession.BuildPipeWireLatencySpec(64, 48000) == "64/48000" &&
+                JackSession.BuildPipeWireLatencySpec(0, 96000) == "128/96000" &&
+                JackSession.BuildPipeWireLatencySpec(256, 0) == "256/48000" &&
+                JackSession.BuildPipeWireLatencySpec(0, 0) == null,
+                "jack PipeWire latency spec formats buffer and sample rate");
 
             bool supported = JackSession.IsSupported;
             var probedIn = JackSession.ListInputDevices();
