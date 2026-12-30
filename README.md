@@ -77,6 +77,8 @@ godot-mono --path .               # or open the project in the Godot editor
 
 [Desktop release](.github/workflows/desktop-release.yml) runs the six automated suites and packages Linux x64, Windows x64 and universal macOS on pull requests to `master`. A push to `master` repeats those checks and publishes the three downloads, SHA256 checksums and generated notes. Pull requests cannot publish.
 
+Each PR provides a universal macOS ZIP under **Actions → Desktop release → Artifacts** for seven days. The macOS job checks both executable architectures, launches the exported app, loads CoreAudio and runs simulated audio tests. To check a physical interface, play with the same input and output device, then try a USB input with the built-in speakers.
+
 Each release increments the patch number of the latest stable `vX.Y.Z` tag. The build sets the Godot and .NET versions in a temporary copy. Rerunning the workflow on a published commit skips publication. To retry a failed build, run **Actions → Desktop release → Run workflow** on `master`.
 
 On Linux with .NET 10, Git, curl, zip and unzip, run `ci/desktop.sh v0.1.2` to test and package the committed HEAD locally. It downloads the pinned Godot editor and templates and writes to `bin/releases/v0.1.2/`. Set `GODOT_CACHE` to an absolute directory to reuse the verified downloads.
