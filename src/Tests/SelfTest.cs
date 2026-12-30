@@ -456,6 +456,69 @@ namespace GuitarProGamer
             }
         }
 
+        void CoreAudioChecks()
+        {
+            GD.Print("== coreaudio");
+            Check(CoreAudioNative.BufferListHeaderSize == IntPtr.Size && CoreAudioNative.BufferStride == 8 + IntPtr.Size,
+                "coreaudio AudioBufferList layout matches 64-bit alignment");
+
+            // Interleaved stereo [2], non-interleaved stereo [1, 1], and multi-stream [2, 2]
+            var interMap = CoreAudioSession.BuildChannelMap(new[] { 2 });
+            Check(interMap.Length == 2 &&
+                interMap[0] == new CoreAudioChannelLoc(0, 0, 2) &&
+                interMap[1] == new CoreAudioChannelLoc(0, 1, 2),
+                "coreaudio interleaved stereo channel map");
+            var nonInterMap = CoreAudioSession.BuildChannelMap(new[] { 1, 1 });
+            Check(nonInterMap.Length == 2 &&
+                nonInterMap[0] == new CoreAudioChannelLoc(0, 0, 1) &&
+                nonInterMap[1] == new CoreAudioChannelLoc(1, 0, 1),
+                "coreaudio non-interleaved stereo channel map");
+            var multiMap = CoreAudioSession.BuildChannelMap(new[] { 2, 2 });
+            Check(multiMap.Length == 4 &&
+                multiMap[2] == new CoreAudioChannelLoc(1, 0, 2) &&
+                multiMap[3] == new CoreAudioChannelLoc(1, 1, 2),
+                "coreaudio multi-stream channel map");
+            Check(CoreAudioSession.BuildChannelMap(null).Length == 0, "coreaudio empty channel map");
+
+            // Deinterleave & interleave round trip
+            float[] interleavedIn = { 0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f };
+            var ch0 = new float[3];
+            var ch1 = new float[3];
+            CoreAudioSession.DeinterleaveChannel(interleavedIn, 0, 2, ch0, 3);
+            CoreAudioSession.DeinterleaveChannel(interleavedIn, 1, 2, ch1, 3);
+            Check(MathF.Abs(ch0[0] - 0.1f) < 1e-6f && MathF.Abs(ch0[2] - 0.3f) < 1e-6f &&
+                MathF.Abs(ch1[1] + 0.2f) < 1e-6f, "coreaudio deinterleave extracts target channel");
+            var interleavedOut = new float[12]; // 3 frames x 4 channels
+            CoreAudioSession.InterleaveStereo(ch0, ch1, 2, 3, 4, interleavedOut, 3);
+            Check(interleavedOut[0] == 0f && interleavedOut[1] == 0f &&
+                MathF.Abs(interleavedOut[2] - 0.1f) < 1e-6f && MathF.Abs(interleavedOut[3] + 0.1f) < 1e-6f &&
+                MathF.Abs(interleavedOut[10] - 0.3f) < 1e-6f && MathF.Abs(interleavedOut[11] + 0.3f) < 1e-6f,
+                "coreaudio interleave targets channels and silences unused channels");
+
+            // Sample rate and buffer size negotiation helpers
+            double[] ranges = { 44100.0, 44100.0, 48000.0, 48000.0, 96000.0, 96000.0 };
+            Check(CoreAudioSession.PickSupportedSampleRate(ranges, 96000, 48000) == 96000.0 &&
+                CoreAudioSession.PickSupportedSampleRate(ranges, 192000, 48000) == 48000.0 &&
+                CoreAudioSession.PickSupportedSampleRate(ranges, 0, 44100) == 44100.0,
+                "coreaudio sample rate negotiation honors supported ranges");
+            Check(CoreAudioSession.ClampBufferSize(128, 32, 1024, 512) == 128 &&
+                CoreAudioSession.ClampBufferSize(16, 64, 1024, 512) == 64 &&
+                CoreAudioSession.ClampBufferSize(0, 64, 1024, 512) == 512,
+                "coreaudio buffer size clamping respects hardware range");
+
+            var inDescs = CoreAudioSession.BuildChannelDescs(2, true, i => i == 0 ? "Inst 1" : "");
+            var inChoices = AsioChannelChoice.BuildInputChoices(inDescs);
+            Check(inDescs.Length == 2 && inDescs[0].Name == "Inst 1" && inDescs[1].Name == "In 2" &&
+                inChoices.Count == 3 && inChoices[2].Id == "0+1",
+                "coreaudio channel descriptors integrate with AsioChannelChoice");
+
+            bool supported = CoreAudioSession.IsSupported;
+            var probedIn = CoreAudioSession.ListInputDevices();
+            var probedOut = CoreAudioSession.ListOutputDevices();
+            Check(probedIn != null && probedOut != null,
+                $"coreaudio probe safe without throwing (supported={supported}, in={probedIn?.Length}, out={probedOut?.Length})");
+        }
+
         void AttackChecks()
         {
             GD.Print("== repeated notes");
@@ -1174,6 +1237,7 @@ namespace GuitarProGamer
             NavChecks();
             TuningAdaptChecks();
             AsioChecks();
+            CoreAudioChecks();
             VstChecks();
             LiveMonitorChecks();
             AttackChecks();

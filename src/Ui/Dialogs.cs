@@ -282,30 +282,51 @@ namespace GuitarProGamer
         OptionButton _guitarTuning;
         readonly List<int[]> _guitarTunings = new();
         bool _fillingTuning;
-        public OptionButton DriverBox, InBox, AsioChanBox, OutBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec;
-        Control _asioRow; Button _asioPanelBtn;
+        public OptionButton DriverBox, InBox, AsioChanBox, OutBox, CoreAudioBufBox, CoreAudioRateBox; public HSlider GateSlider; public GateBar GateMeter; public Label Status; OptionButton _spec;
+        Control _asioRow, _coreAudioFormatRow; Button _asioPanelBtn;
         readonly List<string> _asioChanIds = new();
         readonly List<string> _asioOutChanIds = new();
-        bool _filling, _hasAsioDrivers;
+        bool _filling, _hasAsioDrivers, _hasCoreAudioDevices;
         string _lastMode = AudioEngine.DriverDefault;
 
-        public string SelectedDriverMode => AsioSession.IsSupported && DriverBox != null && DriverBox.Selected == 1
-            ? AudioEngine.DriverAsio
-            : AudioEngine.DriverDefault;
+        static bool HasAltDriver => AsioSession.IsSupported || CoreAudioSession.IsSupported;
+
+        public string SelectedDriverMode
+        {
+            get
+            {
+                if (DriverBox != null && DriverBox.Selected == 1)
+                {
+                    if (AsioSession.IsSupported) return AudioEngine.DriverAsio;
+                    if (CoreAudioSession.IsSupported) return AudioEngine.DriverCoreAudio;
+                }
+                return AudioEngine.DriverDefault;
+            }
+        }
 
         public bool IsAsioSelected => SelectedDriverMode == AudioEngine.DriverAsio;
+        public bool IsCoreAudioSelected => SelectedDriverMode == AudioEngine.DriverCoreAudio;
+        public bool IsDuplexSelected => IsAsioSelected || IsCoreAudioSelected;
 
-        public string SelectedInputName => InBox.ItemCount > 0 && InBox.Selected >= 0 && (!IsAsioSelected || _hasAsioDrivers)
+        public string SelectedInputName => InBox.ItemCount > 0 && InBox.Selected >= 0 && (!IsAsioSelected || _hasAsioDrivers) && (!IsCoreAudioSelected || _hasCoreAudioDevices)
             ? InBox.GetItemText(InBox.Selected)
             : "";
 
-        public string SelectedAsioChannel => IsAsioSelected && AsioChanBox != null && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count
+        public string SelectedAsioChannel => IsDuplexSelected && AsioChanBox != null && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count
             ? _asioChanIds[AsioChanBox.Selected]
-            : Cfg.GetS("asio_in_ch", "0");
+            : Cfg.GetS(IsCoreAudioSelected ? "ca_in_ch" : "asio_in_ch", "0");
 
         public string SelectedAsioOutputChannel => IsAsioSelected && OutBox != null && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count
             ? _asioOutChanIds[OutBox.Selected]
             : Cfg.GetS("asio_out_ch", "0+1");
+
+        public int SelectedBufferSize => IsCoreAudioSelected && CoreAudioBufBox != null && CoreAudioBufBox.Selected >= 0 && CoreAudioBufBox.Selected < CoreAudioSession.StandardBufferSizes.Length
+            ? CoreAudioSession.StandardBufferSizes[CoreAudioBufBox.Selected]
+            : Cfg.GetI("ca_buf", 128);
+
+        public int SelectedSampleRate => IsCoreAudioSelected && CoreAudioRateBox != null && CoreAudioRateBox.Selected >= 0 && CoreAudioRateBox.Selected < CoreAudioSession.StandardSampleRates.Length
+            ? CoreAudioSession.StandardSampleRates[CoreAudioRateBox.Selected]
+            : Cfg.GetI("ca_rate", 48000);
 
         public SettingsDialog(Main a) : base(a, I18n.T("Settings"), new Vector2(780, 0))
         {
@@ -314,7 +335,7 @@ namespace GuitarProGamer
             InBox.ItemSelected += _ =>
             {
                 if (_filling) return;
-                if (IsAsioSelected) RefreshAsioChannels();
+                if (IsDuplexSelected) RefreshAsioChannels();
                 app.Audio.RequestRestart();
             };
             OutBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
@@ -322,11 +343,19 @@ namespace GuitarProGamer
             InBox.ClipText = OutBox.ClipText = true;
             var audio = UiSkin.Col(8);
             Body.AddChild(Stage.Group(audio));
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
             {
                 DriverBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(300, 36) };
-                DriverBox.AddItem(I18n.T("Windows (WASAPI)"));
-                DriverBox.AddItem(I18n.T("ASIO"));
+                if (AsioSession.IsSupported)
+                {
+                    DriverBox.AddItem(I18n.T("Windows (WASAPI)"));
+                    DriverBox.AddItem(I18n.T("ASIO"));
+                }
+                else
+                {
+                    DriverBox.AddItem(I18n.T("macOS (Godot)"));
+                    DriverBox.AddItem(I18n.T("CoreAudio (low latency)"));
+                }
                 DriverBox.ItemSelected += _ =>
                 {
                     if (_filling) return;
@@ -346,6 +375,19 @@ namespace GuitarProGamer
                         if (OutBox != null && !OutBox.Disabled && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count)
                             Cfg.Set("asio_out_ch", _asioOutChanIds[OutBox.Selected], false);
                     }
+                    else if (_lastMode == AudioEngine.DriverCoreAudio)
+                    {
+                        if (_hasCoreAudioDevices && InBox.ItemCount > 0 && InBox.Selected >= 0)
+                            Cfg.Set("ca_in_dev", InBox.GetItemText(InBox.Selected), false);
+                        if (AsioChanBox != null && !AsioChanBox.Disabled && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count)
+                            Cfg.Set("ca_in_ch", _asioChanIds[AsioChanBox.Selected], false);
+                        if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
+                            Cfg.Set("ca_out_dev", OutBox.GetItemText(OutBox.Selected), false);
+                        if (CoreAudioBufBox != null && CoreAudioBufBox.Selected >= 0 && CoreAudioBufBox.Selected < CoreAudioSession.StandardBufferSizes.Length)
+                            Cfg.Set("ca_buf", CoreAudioSession.StandardBufferSizes[CoreAudioBufBox.Selected], false);
+                        if (CoreAudioRateBox != null && CoreAudioRateBox.Selected >= 0 && CoreAudioRateBox.Selected < CoreAudioSession.StandardSampleRates.Length)
+                            Cfg.Set("ca_rate", CoreAudioSession.StandardSampleRates[CoreAudioRateBox.Selected], false);
+                    }
                     _lastMode = SelectedDriverMode;
                     _filling = true;
                     try { FillInputDevices(); FillOutputDevices(); }
@@ -356,16 +398,33 @@ namespace GuitarProGamer
                 audio.AddChild(Labeled("Audio driver", DriverBox));
             }
             audio.AddChild(Labeled("Guitar input", InBox));
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
             {
                 AsioChanBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(200, 36), FitToLongestItem = false, ClipText = true };
                 AsioChanBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
                 _asioPanelBtn = UiSkin.Btn(I18n.T("ASIO panel…"), () => app.Eng.OpenAsioControlPanel(), "sliders");
+                _asioPanelBtn.Visible = AsioSession.IsSupported;
                 _asioRow = Labeled("Input channel", UiSkin.Row(AsioChanBox, _asioPanelBtn));
                 audio.AddChild(_asioRow);
             }
             FillDevices();
             audio.AddChild(Labeled("Audio output", OutBox));
+            if (CoreAudioSession.IsSupported)
+            {
+                CoreAudioBufBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(140, 36) };
+                foreach (int sz in CoreAudioSession.StandardBufferSizes)
+                    CoreAudioBufBox.AddItem(sz > 0 ? I18n.F("%d samples", sz) : I18n.T("Auto (system)"));
+                CoreAudioBufBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
+
+                CoreAudioRateBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(140, 36) };
+                foreach (int sr in CoreAudioSession.StandardSampleRates)
+                    CoreAudioRateBox.AddItem(sr > 0 ? $"{sr / 1000.0:0.#} kHz" : I18n.T("Auto (system)"));
+                CoreAudioRateBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
+
+                _coreAudioFormatRow = Labeled("Buffer / sample rate", UiSkin.Row(CoreAudioBufBox, CoreAudioRateBox));
+                audio.AddChild(_coreAudioFormatRow);
+                FillCoreAudioFormat();
+            }
             var lat = UiSkin.Slider(0, 200, Cfg.GetD("latency_ms", 30), 1, 200);
             lat.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var lv = UiSkin.Lbl($"{(int)Cfg.GetD("latency_ms", 30)} ms", 14, Stage.Paper);
@@ -419,7 +478,7 @@ namespace GuitarProGamer
 
         public void SaveAudioSettings()
         {
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
                 Cfg.Set("audio_driver", SelectedDriverMode, false);
             if (IsAsioSelected)
             {
@@ -429,6 +488,19 @@ namespace GuitarProGamer
                     Cfg.Set("asio_in_ch", _asioChanIds[AsioChanBox.Selected], false);
                 if (OutBox != null && !OutBox.Disabled && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count)
                     Cfg.Set("asio_out_ch", _asioOutChanIds[OutBox.Selected], false);
+            }
+            else if (IsCoreAudioSelected)
+            {
+                if (_hasCoreAudioDevices && InBox.ItemCount > 0 && InBox.Selected >= 0)
+                    Cfg.Set("ca_in_dev", InBox.GetItemText(InBox.Selected), false);
+                if (AsioChanBox != null && !AsioChanBox.Disabled && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count)
+                    Cfg.Set("ca_in_ch", _asioChanIds[AsioChanBox.Selected], false);
+                if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
+                    Cfg.Set("ca_out_dev", OutBox.GetItemText(OutBox.Selected), false);
+                if (CoreAudioBufBox != null && CoreAudioBufBox.Selected >= 0 && CoreAudioBufBox.Selected < CoreAudioSession.StandardBufferSizes.Length)
+                    Cfg.Set("ca_buf", CoreAudioSession.StandardBufferSizes[CoreAudioBufBox.Selected], false);
+                if (CoreAudioRateBox != null && CoreAudioRateBox.Selected >= 0 && CoreAudioRateBox.Selected < CoreAudioSession.StandardSampleRates.Length)
+                    Cfg.Set("ca_rate", CoreAudioSession.StandardSampleRates[CoreAudioRateBox.Selected], false);
             }
             else
             {
@@ -464,6 +536,33 @@ namespace GuitarProGamer
                 InBox.Select(asioSel);
                 return;
             }
+            if (IsCoreAudioSelected)
+            {
+                var devs = app.Eng.CoreAudioInputDevices();
+                _hasCoreAudioDevices = devs.Length > 0;
+                if (!_hasCoreAudioDevices)
+                {
+                    InBox.AddItem(I18n.T("No CoreAudio input devices found"));
+                    InBox.Select(0);
+                    InBox.Disabled = true;
+                    return;
+                }
+                InBox.Disabled = false;
+                string wantCa = Cfg.GetS("ca_in_dev", ""); int caSel = 0;
+                for (int i = 0; i < devs.Length; i++)
+                {
+                    InBox.AddItem(devs[i].Name);
+                    if (string.Equals(devs[i].Name, wantCa, StringComparison.OrdinalIgnoreCase) ||
+                        (wantCa == "" && (devs[i].Name.Contains("Scarlett", StringComparison.OrdinalIgnoreCase) ||
+                                          devs[i].Name.Contains("Focusrite", StringComparison.OrdinalIgnoreCase) ||
+                                          devs[i].Name.Contains("Audient", StringComparison.OrdinalIgnoreCase) ||
+                                          devs[i].Name.Contains("Hercules", StringComparison.OrdinalIgnoreCase) ||
+                                          devs[i].Name.Contains("Rocksmith", StringComparison.OrdinalIgnoreCase))))
+                        caSel = i;
+                }
+                InBox.Select(caSel);
+                return;
+            }
             InBox.Disabled = false;
             var ins = app.Eng.InputDevices();
             string wantIn = Cfg.GetS("in_dev", ""); int sel = 0;
@@ -480,6 +579,30 @@ namespace GuitarProGamer
             OutBox.Clear();
             _asioOutChanIds.Clear();
             if (IsAsioSelected) return;
+            if (IsCoreAudioSelected)
+            {
+                var devs = app.Eng.CoreAudioOutputDevices();
+                if (devs.Length == 0)
+                {
+                    OutBox.AddItem(I18n.T("No CoreAudio output devices found"));
+                    OutBox.Select(0);
+                    OutBox.Disabled = true;
+                    return;
+                }
+                OutBox.Disabled = false;
+                string wantCaOut = Cfg.GetS("ca_out_dev", ""); int caSel = 0;
+                for (int i = 0; i < devs.Length; i++)
+                {
+                    OutBox.AddItem(devs[i].Name);
+                    if (string.Equals(devs[i].Name, wantCaOut, StringComparison.OrdinalIgnoreCase) ||
+                        (wantCaOut == "" && (devs[i].Name.Contains("Scarlett", StringComparison.OrdinalIgnoreCase) ||
+                                             devs[i].Name.Contains("Focusrite", StringComparison.OrdinalIgnoreCase) ||
+                                             devs[i].Name.Contains("Audient", StringComparison.OrdinalIgnoreCase))))
+                        caSel = i;
+                }
+                OutBox.Select(caSel);
+                return;
+            }
             OutBox.Disabled = false;
             var outs = app.Eng.OutputDevices();
             string wantOut = Cfg.GetS("out_dev", ""); int sel = 0;
@@ -489,15 +612,45 @@ namespace GuitarProGamer
 
         public void RefreshAsioChannels()
         {
-            if (!AsioSession.IsSupported || _asioRow == null) return;
-            _asioRow.Visible = IsAsioSelected;
-            if (!IsAsioSelected) return;
+            if (_coreAudioFormatRow != null) _coreAudioFormatRow.Visible = IsCoreAudioSelected;
+            if (!HasAltDriver || _asioRow == null) return;
+            _asioRow.Visible = IsDuplexSelected;
+            if (!IsDuplexSelected) return;
             bool prevFilling = _filling;
             _filling = true;
             try
             {
                 AsioChanBox.Clear();
                 _asioChanIds.Clear();
+                _asioPanelBtn.Visible = IsAsioSelected;
+                if (IsCoreAudioSelected)
+                {
+                    bool activeCaMatch = app.Eng.UsingCoreAudio && string.Equals(app.Eng.ActiveCoreAudioInputDevice, SelectedInputName, StringComparison.OrdinalIgnoreCase);
+                    if (activeCaMatch)
+                    {
+                        var choices = AsioChannelChoice.BuildInputChoices(app.Eng.CoreAudioInputChannels());
+                        string wantCh = Cfg.GetS("ca_in_ch", app.Eng.ActiveCoreAudioChannel);
+                        int sel = 0;
+                        for (int i = 0; i < choices.Count; i++)
+                        {
+                            AsioChanBox.AddItem(choices[i].Label);
+                            _asioChanIds.Add(choices[i].Id);
+                            if (choices[i].Id == app.Eng.ActiveCoreAudioChannel || (sel == 0 && choices[i].Id == wantCh)) sel = i;
+                        }
+                        AsioChanBox.Disabled = choices.Count == 0;
+                        if (choices.Count > 0) AsioChanBox.Select(sel);
+                    }
+                    else
+                    {
+                        string wantCh = Cfg.GetS("ca_in_ch", "0");
+                        string label = int.TryParse(wantCh, out int idx) && idx >= 0 ? (idx + 1).ToString() : (string.IsNullOrWhiteSpace(wantCh) ? "—" : wantCh);
+                        AsioChanBox.AddItem(label);
+                        _asioChanIds.Add(wantCh);
+                        AsioChanBox.Select(0);
+                        AsioChanBox.Disabled = true;
+                    }
+                    return;
+                }
                 OutBox.Clear();
                 _asioOutChanIds.Clear();
                 bool activeMatch = app.Eng.UsingAsio && string.Equals(app.Eng.ActiveAsioDriver, SelectedInputName, StringComparison.OrdinalIgnoreCase);
@@ -547,6 +700,25 @@ namespace GuitarProGamer
             finally { _filling = prevFilling; }
         }
 
+        void FillCoreAudioFormat()
+        {
+            if (CoreAudioBufBox == null || CoreAudioRateBox == null) return;
+            bool prev = _filling;
+            _filling = true;
+            try
+            {
+                int wantBuf = Cfg.GetI("ca_buf", 128);
+                int bufIdx = Array.IndexOf(CoreAudioSession.StandardBufferSizes, wantBuf);
+                CoreAudioBufBox.Select(bufIdx >= 0 ? bufIdx : 1);
+
+                int wantRate = Cfg.GetI("ca_rate", 48000);
+                int rateIdx = Array.IndexOf(CoreAudioSession.StandardSampleRates, wantRate);
+                CoreAudioRateBox.Select(rateIdx >= 0 ? rateIdx : 1);
+            }
+            finally { _filling = prev; }
+            if (_coreAudioFormatRow != null) _coreAudioFormatRow.Visible = IsCoreAudioSelected;
+        }
+
         public void FillDevices()
         {
             _filling = true;
@@ -554,11 +726,15 @@ namespace GuitarProGamer
             {
                 if (DriverBox != null)
                 {
-                    DriverBox.Select(Cfg.GetS("audio_driver", AudioEngine.DriverDefault) == AudioEngine.DriverAsio ? 1 : 0);
+                    string wantMode = Cfg.GetS("audio_driver", AudioEngine.DriverDefault);
+                    bool useAlt = (AsioSession.IsSupported && wantMode == AudioEngine.DriverAsio) ||
+                                  (CoreAudioSession.IsSupported && wantMode == AudioEngine.DriverCoreAudio);
+                    DriverBox.Select(useAlt ? 1 : 0);
                     _lastMode = SelectedDriverMode;
                 }
                 FillInputDevices();
                 FillOutputDevices();
+                FillCoreAudioFormat();
             }
             finally { _filling = false; }
             RefreshAsioChannels();
@@ -620,15 +796,21 @@ namespace GuitarProGamer
                     app.Eng.WrongInput ? "Could not open the audio input." :
                     app.Eng.LastSignal > 0 && now - app.Eng.LastSignal < 4 ? "signal OK" : "no input signal";
                 double outMs = app.Eng.MonitorOutputLatency() * 1000.0;
-                double inMs = app.Eng.AsioInputLatency() * 1000.0;
+                double inMs = app.Eng.DuplexInputLatency() * 1000.0;
                 Status.Text = app.Eng.UsingAsio && app.Eng.AsioHasOutput
                     ? I18n.F("ASIO (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)",
                         app.Eng.AsioBufferSize, inMs + outMs, inMs, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
                     : app.Eng.UsingAsio
                         ? I18n.F("ASIO (%d buf) · Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)",
                             app.Eng.AsioBufferSize, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
-                        : I18n.F("Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", outMs,
-                            I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
+                        : app.Eng.UsingCoreAudio && app.Eng.DuplexHasOutput
+                            ? I18n.F("CoreAudio (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)",
+                                app.Eng.CoreAudioBufferSize, inMs + outMs, inMs, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
+                            : app.Eng.UsingCoreAudio
+                                ? I18n.F("CoreAudio (%d buf) · Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)",
+                                    app.Eng.CoreAudioBufferSize, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
+                                : I18n.F("Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", outMs,
+                                    I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
             }
         }
     }

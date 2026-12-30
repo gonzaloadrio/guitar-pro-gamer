@@ -7,7 +7,7 @@ Practice Guitar Pro songs with a real guitar. Follow notes and chords down a 3D 
 ## Start playing
 
 1. Download the archive for your system and extract the entire folder. The runtime is included.
-2. Connect your guitar to an audio interface. In **Settings**, select the input and allow microphone access. On 64-bit Windows you can also switch **Audio driver** to **ASIO** for low-latency full-duplex ASIO (input and output channel selection, real-time C# amp DSP, Godot click/backing mix bridge, and native control panel). In **Amp and sounds**, you can also chain external **VST3** (and macOS AudioUnit) effect or amp-sim plugins—with optional **Bypass built-in amp** for clean DI routing, native plugin UI windows, per-slot bypass/reordering, and preset state persistence. You can listen to a song without connecting a guitar.
+2. Connect your guitar to an audio interface. In **Settings**, select the input and allow microphone access. On 64-bit Windows you can also switch **Audio driver** to **ASIO** for low-latency full-duplex ASIO (input and output channel selection, real-time C# amp DSP, Godot click/backing mix bridge, and native control panel). On macOS you can switch **Audio driver** to **CoreAudio (low latency)** for direct full-duplex HAL audio with per-channel selection and configurable buffer size / sample rate (`64–512` samples, `44.1 / 48 / 96 kHz`). In **Amp and sounds**, you can also chain external **VST3** (and macOS AudioUnit) effect or amp-sim plugins—with optional **Bypass built-in amp** for clean DI routing, native plugin UI windows, per-slot bypass/reordering, and preset state persistence. You can listen to a song without connecting a guitar.
 3. Choose **Start lesson** for open strings, or open **Library** to pick a song. Use **Start here** for single-note tracks up to fret 5 that average at most 100 notes per minute.
 4. Choose **My level** to let the app select a track. You can override **Auto** for each song and level. Selecting a song in the library plays its recording if available. Press **Stop** or `Esc` to silence it. **Preview** synchronizes the mini fretboard with the recording or guide notes at normal speed and leaves your practice position intact.
 
@@ -100,7 +100,7 @@ Playback hides the controls by default. Click to pause and show them again. **Co
 |---|---|
 | `Core/` | `Cfg` (settings + progress JSON), `I18n` / `I18nEs` (translations, printf-style formatter) |
 | `Songs/` | song model, Guitar Pro readers (`GpBinary`, `GpifReader`), `TrackBuilder`, chords, catalog, `.rsong` I/O |
-| `Audio/` | `AudioEngine` (amp chain on Godot buses), `AmpDsp` / `VstRack` (multi-plugin VST3 / AudioUnit host via `OwnAudioVst`) / `AsioSamples` / `AsioNative` / `AsioSession` (optional Win64 full-duplex ASIO), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
+| `Audio/` | `AudioEngine` (amp chain on Godot buses), `AmpDsp` / `VstRack` (multi-plugin VST3 / AudioUnit host via `OwnAudioVst`), `AsioSamples` / `AsioNative` / `AsioSession` (optional Win64 full-duplex ASIO), `CoreAudioNative` / `CoreAudioSession` (optional macOS full-duplex CoreAudio HAL), `Dsp` (FFT, YIN), `Analyzer` (thread), `SynthBank` (click + guide) |
 | `Game/` | `SongPlayer`, `GameSession`, `GameJudge` (scores what you play), chord helpers |
 | `Convert/` | `.psarc` reader, Rocksmith XML / SNG arrangement parsers, built-in `WemDecoder` (`.wem` → `.ogg`) and converter |
 | `Ui/` | `Main` (root), `Highway3D` (the 3D highway), `HudOverlay`, `GameScreen`, menu / library / result screens, dialogs |
