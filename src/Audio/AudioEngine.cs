@@ -375,6 +375,7 @@ namespace GuitarProGamer
                     {
                         _ampDsp.Prepare(rate);
                         _ampDsp.SetParams(P_, Muted);
+                        Vst.ConfigureAudio(rate, Math.Max(_coreAudio.BufferSize, 4096));
                     },
                     (inBufs, inCount, outBufs, outCount, frames) =>
                         _ampDsp.Process(inBufs[0], inCount >= 2 ? inBufs[1] : null, inCount, outBufs[0], outCount >= 2 ? outBufs[1] : null, frames, Vst, Vst.BypassBaseAmp));
@@ -385,8 +386,6 @@ namespace GuitarProGamer
                     _coreAudio = null;
                     return I18n.T("Could not open CoreAudio device.");
                 }
-
-                Vst.ConfigureAudio(_coreAudio.SampleRate, Math.Max(_coreAudio.BufferSize, 4096));
 
                 SetMasterBridgeEnabled(_coreAudio.HasOutputBuffers);
                 if (_rawIdx >= 0) AudioServer.SetBusMute(_rawIdx, true);

@@ -456,7 +456,7 @@ namespace GuitarProGamer
             }
         }
 
-        void CoreAudioChecks()
+        internal static void CoreAudioChecks(Action<bool, string> Check)
         {
             GD.Print("== coreaudio");
             Check(CoreAudioNative.BufferListHeaderSize == IntPtr.Size && CoreAudioNative.BufferStride == 8 + IntPtr.Size,
@@ -512,7 +512,61 @@ namespace GuitarProGamer
                 inChoices.Count == 3 && inChoices[2].Id == "0+1",
                 "coreaudio channel descriptors integrate with AsioChannelChoice");
 
+            // Schedule capture and playback independently, including blocks that
+            // span many playback callbacks. A continuous stereo signal must not
+            // acquire gaps, change channels, or be consumed at the wrong rate.
+            void Split(double inputRate, int inputBlock, double outputRate, int outputBlock, double drift = 0)
+            {
+                var bridge = new CoreAudioInputBridge(inputRate, outputRate, inputBlock, outputBlock, Math.Max(inputBlock, outputBlock));
+                var input = new[] { new float[inputBlock], new float[inputBlock] };
+                var monitor = new[] { new float[outputBlock], new float[outputBlock] };
+                var analysis = new AsioRingBuffer(16384);
+                var scratch = new Vector2[analysis.Capacity];
+                Array.Fill(input[0], .25f);
+                Array.Fill(input[1], -.75f);
+                int supplied = 0, analysed = 0, missing = 0, start = -1;
+                bool stereo = true;
+                for (int frame = 0; frame < outputRate * 10; frame += outputBlock)
+                {
+                    while (supplied * outputRate <= frame * inputRate * (1 + drift))
+                    {
+                        bridge.Push(input, inputBlock, analysis);
+                        supplied += inputBlock;
+                        analysed += analysis.Read(scratch);
+                    }
+                    int got = bridge.Pull(monitor, outputBlock);
+                    if (got > 0 && start < 0) start = frame;
+                    if (start >= 0) missing += outputBlock - got;
+                    for (int i = 0; i < got; i++)
+                        stereo &= Math.Abs(monitor[0][i] - .25f) < .00001f && Math.Abs(monitor[1][i] + .75f) < .00001f;
+                }
+                int burst = (int)Math.Ceiling(inputBlock * outputRate / inputRate);
+                Check(start >= 0 && start <= burst + outputBlock + bridge.DelayFrames && missing == 0 &&
+                      stereo && analysis.Dropped == 0 && Math.Abs(analysed - outputRate * 10) <= burst + 2 * outputBlock,
+                    $"coreaudio split {inputRate}/{inputBlock} to {outputRate}/{outputBlock}, drift {drift}, start {start}, missing {missing}, analysed {analysed}");
+            }
+            Split(48000, 128, 48000, 128);
+            Split(44100, 128, 48000, 128);
+            Split(48000, 1024, 48000, 128);
+            Split(96000, 64, 44100, 512, .0002);
+            Split(44100, 1024, 192000, 32, -.0002);
+
+            var split = new CoreAudioInputBridge(48000, 48000, 128, 128, 128);
+            var capture = new[] { new float[128] };
+            var playback = new[] { new float[128] };
+            var analyser = new AsioRingBuffer();
+            Array.Fill(capture[0], .25f);
+            split.Push(capture, 128, analyser);
+            split.Pull(playback, 128);
+            split.Push(capture, 128, analyser);
+            int received = split.Pull(playback, 128);
+            Array.Fill(capture[0], .75f);
+            split.Push(capture, 128, analyser);
+            Check(received == 128 && playback[0].All(x => Math.Abs(x - .25f) < .00001f),
+                "coreaudio capture cannot overwrite a monitor block in use");
+
             bool supported = CoreAudioSession.IsSupported;
+            Check(supported == OperatingSystem.IsMacOS(), "coreaudio HAL loads on macOS only");
             var probedIn = CoreAudioSession.ListInputDevices();
             var probedOut = CoreAudioSession.ListOutputDevices();
             Check(probedIn != null && probedOut != null,
@@ -1304,7 +1358,7 @@ namespace GuitarProGamer
             TuningAdaptChecks();
             AsioChecks();
             JackChecks();
-            CoreAudioChecks();
+            CoreAudioChecks(Check);
             VstChecks();
             LiveMonitorChecks();
             AttackChecks();

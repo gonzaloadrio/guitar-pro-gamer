@@ -32,7 +32,9 @@ namespace GuitarProGamer
 
         readonly AsioRingBuffer _ring = new(32768);
         readonly AsioRingBuffer _outRing = new(32768);
-        readonly AsioRingBuffer _splitInRing = new(32768);
+        CoreAudioInputBridge _bridge;
+        double _inputRate;
+        int _inputBlock;
         volatile AsioGameQueue _gameOutRing;
         readonly Vector2[] _resampleScratch = new Vector2[8192];
         double _resamplePos;
@@ -64,7 +66,7 @@ namespace GuitarProGamer
         float[] _interleavedInScratch = Array.Empty<float>();
         float[] _interleavedOutScratch = Array.Empty<float>();
         float[] _zeroScratch = Array.Empty<float>();
-        Vector2[] _splitMixScratch = Array.Empty<Vector2>();
+        float[][] _monitorInput = Array.Empty<float[]>();
         Vector2[] _gameMixBuf = Array.Empty<Vector2>();
 
         Action<float[][], int, float[][], int, int> _duplexProcess;
@@ -237,7 +239,7 @@ namespace GuitarProGamer
 
             _ring.Clear();
             _outRing.Clear();
-            _splitInRing.Clear();
+            _bridge = null;
             _resamplePos = 0.0;
             _lastGameFrame = Vector2.Zero;
             _duplexProcess = duplexProcess;
@@ -276,18 +278,18 @@ namespace GuitarProGamer
                 _sameDevice = wantOut && _inDeviceId == _outDeviceId;
 
                 // Apply preferred sample rate & buffer frame size on hardware device(s)
-                double rate = NegotiateSampleRate(_inDeviceId, config.PreferredSampleRate);
+                _inputRate = NegotiateSampleRate(_inDeviceId, config.PreferredSampleRate);
+                _inputBlock = NegotiateBufferSize(_inDeviceId, CoreAudioNative.ScopeInput, config.PreferredBufferSize);
+                double rate = _inputRate;
+                int bufSize = _inputBlock;
                 if (wantOut && !_sameDevice)
                 {
-                    double outRate = NegotiateSampleRate(_outDeviceId, (int)Math.Round(rate));
-                    if (outRate > 0) rate = outRate;
-                }
-                if (rate <= 0) rate = 48000.0;
-
-                int bufSize = NegotiateBufferSize(_inDeviceId, CoreAudioNative.ScopeInput, config.PreferredBufferSize);
-                if (wantOut && !_sameDevice)
+                    rate = NegotiateSampleRate(_outDeviceId, config.PreferredSampleRate);
                     bufSize = NegotiateBufferSize(_outDeviceId, CoreAudioNative.ScopeOutput, config.PreferredBufferSize);
-                if (bufSize <= 0) bufSize = 128;
+                }
+                if (!double.IsFinite(rate) || !double.IsFinite(_inputRate) ||
+                    rate < 8000 || _inputRate < 8000 || rate > 768000 || _inputRate > 768000)
+                    return "Invalid CoreAudio sample rate.";
 
                 Volatile.Write(ref _sampleRate, rate);
                 Volatile.Write(ref _bufferSize, bufSize);
@@ -319,7 +321,7 @@ namespace GuitarProGamer
                 }
 
                 _hasOutputBuffers = _activeOutputs.Length > 0;
-                int scratchLen = Math.Max(bufSize * 4, 4096);
+                int scratchLen = Math.Max(Math.Max(_inputBlock, bufSize) * 4, 4096);
                 int maxInStride = _inMap.Max(m => m.BufferChannels);
                 int maxOutStride = _outMap.Length > 0 ? _outMap.Max(m => m.BufferChannels) : 2;
                 _inFloat = new float[_activeInputs.Length][];
@@ -328,7 +330,12 @@ namespace GuitarProGamer
                 _interleavedInScratch = new float[scratchLen * Math.Max(maxInStride, 2)];
                 _interleavedOutScratch = new float[scratchLen * Math.Max(maxOutStride, 2)];
                 _zeroScratch = new float[scratchLen * Math.Max(maxOutStride, 2)];
-                _splitMixScratch = new Vector2[scratchLen];
+                if (_hasOutputBuffers && !_sameDevice)
+                {
+                    _bridge = new CoreAudioInputBridge(_inputRate, rate, _inputBlock, bufSize, scratchLen);
+                    _monitorInput = new float[_activeInputs.Length][];
+                    for (int i = 0; i < _monitorInput.Length; i++) _monitorInput[i] = new float[scratchLen];
+                }
                 _gameMixBuf = new Vector2[scratchLen];
                 _gameOutRing = new AsioGameQueue(rate, bufSize);
 
@@ -508,8 +515,8 @@ namespace GuitarProGamer
             int buf = Math.Max(BufferSize, 0);
             int inHw = CoreAudioNative.GetHardwareLatencyFrames(_inDeviceId, CoreAudioNative.ScopeInput);
             int outHw = _hasOutputBuffers ? CoreAudioNative.GetHardwareLatencyFrames(_outDeviceId, CoreAudioNative.ScopeOutput) : 0;
-            int splitExtra = (_hasOutputBuffers && !_sameDevice) ? buf : 0;
-            Volatile.Write(ref _inputLatency, inHw + buf + splitExtra);
+            int capture = (int)Math.Round((inHw + _inputBlock) * SampleRate / _inputRate);
+            Volatile.Write(ref _inputLatency, capture + (_bridge?.DelayFrames ?? 0));
             Volatile.Write(ref _outputLatency, _hasOutputBuffers ? outHw + buf : 0);
         }
 
@@ -528,7 +535,7 @@ namespace GuitarProGamer
             if (inCount >= 2) _ring.WriteStereo(_inFloat[0], _inFloat[1], n);
             else _ring.WriteMono(_inFloat[0], n);
 
-            RunDuplexAndWriteOutput(inCount, n, outData);
+            RunDuplexAndWriteOutput(_inFloat, n, outData);
             return 0;
         }
 
@@ -537,17 +544,9 @@ namespace GuitarProGamer
             if (Volatile.Read(ref _streaming) == 0) return 0;
             int n = ReadInputBuffers(inData);
             if (n <= 0) return 0;
-            int inCount = _activeInputs.Length;
-            if (inCount >= 2)
-            {
-                _ring.WriteStereo(_inFloat[0], _inFloat[1], n);
-                if (_hasOutputBuffers) _splitInRing.WriteStereo(_inFloat[0], _inFloat[1], n);
-            }
-            else
-            {
-                _ring.WriteMono(_inFloat[0], n);
-                if (_hasOutputBuffers) _splitInRing.WriteMono(_inFloat[0], n);
-            }
+            if (_bridge != null) _bridge.Push(_inFloat, n, _ring);
+            else if (_activeInputs.Length >= 2) _ring.WriteStereo(_inFloat[0], _inFloat[1], n);
+            else _ring.WriteMono(_inFloat[0], n);
             return 0;
         }
 
@@ -556,49 +555,29 @@ namespace GuitarProGamer
             if (Volatile.Read(ref _streaming) == 0) return 0;
             int n = GetOutputFrameCount(outData);
             if (n <= 0) return 0;
-            if (n > _inFloat[0].Length || n > _outFloat[0].Length)
+            if (n > _monitorInput[0].Length || n > _outFloat[0].Length)
             {
                 ZeroOutputBuffers(outData);
                 Volatile.Write(ref _resetRequested, 1);
                 return 0;
             }
 
-            // Trim excess queued input frames if independent USB clocks drift apart.
-            int maxQueued = Math.Max(n * 3, 512);
-            while (_splitInRing.Available > maxQueued)
-            {
-                int skip = Math.Min(_splitInRing.Available - n * 2, _splitMixScratch.Length);
-                if (skip <= 0 || _splitInRing.Read(_splitMixScratch, skip) <= 0) break;
-            }
-
-            int got = _splitInRing.Read(_splitMixScratch, n);
-            int inCount = _activeInputs.Length;
-            for (int i = 0; i < got; i++)
-            {
-                _inFloat[0][i] = _splitMixScratch[i].X;
-                if (inCount >= 2) _inFloat[1][i] = _splitMixScratch[i].Y;
-            }
-            if (got < n)
-            {
-                Array.Clear(_inFloat[0], got, n - got);
-                if (inCount >= 2) Array.Clear(_inFloat[1], got, n - got);
-            }
-
-            RunDuplexAndWriteOutput(inCount, n, outData);
+            _bridge.Pull(_monitorInput, n);
+            RunDuplexAndWriteOutput(_monitorInput, n, outData);
             return 0;
         }
 
-        void RunDuplexAndWriteOutput(int inCount, int n, IntPtr outData)
+        void RunDuplexAndWriteOutput(float[][] input, int n, IntPtr outData)
         {
             var proc = _duplexProcess;
             if (proc != null)
             {
-                proc(_inFloat, inCount, _outFloat, _outFloat.Length, n);
+                proc(input, input.Length, _outFloat, _outFloat.Length, n);
             }
             else
             {
-                Array.Copy(_inFloat[0], _outFloat[0], n);
-                Array.Copy(inCount >= 2 ? _inFloat[1] : _inFloat[0], _outFloat[1], n);
+                Array.Copy(input[0], _outFloat[0], n);
+                Array.Copy(input.Length >= 2 ? input[1] : input[0], _outFloat[1], n);
             }
 
             _outRing.WriteStereo(_outFloat[0], _outFloat[1], n);
@@ -746,9 +725,8 @@ namespace GuitarProGamer
                 }
                 else if (addr.Selector == CoreAudioNative.PropNominalSampleRate)
                 {
-                    if (CoreAudioNative.TryGetDouble(objectId, addr, out double sr) && sr > 0 && Math.Abs(sr - SampleRate) > 1.0)
+                    if (CoreAudioNative.TryGetDouble(objectId, addr, out double sr) && sr > 0 && Math.Abs(sr - (objectId == _inDeviceId ? _inputRate : SampleRate)) > 1.0)
                     {
-                        Volatile.Write(ref _sampleRate, sr);
                         Volatile.Write(ref _resetRequested, 1);
                     }
                 }
@@ -756,8 +734,9 @@ namespace GuitarProGamer
                 {
                     if (CoreAudioNative.TryGetUInt32(objectId, addr, out uint bs) && bs > 0)
                     {
-                        Volatile.Write(ref _bufferSize, (int)bs);
-                        Volatile.Write(ref _latenciesChanged, 1);
+                        int previous = objectId == _inDeviceId ? _inputBlock : BufferSize;
+                        if (bs != previous) Volatile.Write(ref _resetRequested, 1);
+                        else Volatile.Write(ref _latenciesChanged, 1);
                     }
                 }
             }
@@ -896,7 +875,7 @@ namespace GuitarProGamer
             _sameDevice = false;
             _ring.Clear();
             _outRing.Clear();
-            _splitInRing.Clear();
+            _bridge = null;
             _resamplePos = 0.0;
             _lastGameFrame = Vector2.Zero;
 
