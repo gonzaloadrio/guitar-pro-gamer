@@ -57,6 +57,35 @@ namespace GuitarProGamer
         static int I(JsonNode n) => (int)Math.Round(Cfg.Num(n));
         static string S(JsonNode n) => n == null ? "" : n.ToString();
 
+        static string ResolveRecording(string path, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            string audio = path.GetBaseDir().PathJoin(name);
+            return Godot.FileAccess.FileExists(audio) ? audio : "";
+        }
+
+        // Browsing a library should not construct every track and note.
+        internal static (string path, double start) RecordingInfo(string path)
+        {
+            using var file = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
+            if (file == null) return ("", 0);
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(file.GetAsText());
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("audio", out var audio)) return ("", 0);
+                // Converted recordings may have a long silent count-in. Keep a
+                // short lead-in so the first attack is audible in full.
+                double start = 0;
+                if (root.TryGetProperty("beat_times", out var beats) && beats.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                    beats.GetArrayLength() > 0 && beats[0].ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    beats[0].TryGetDouble(out double first)) start = Math.Max(0, first - .10);
+                return (ResolveRecording(path, audio.GetString()), start);
+            }
+            catch (System.Text.Json.JsonException) { return ("", 0); }
+            catch (InvalidOperationException) { return ("", 0); }
+        }
+
         public static (SSong song, string error) LoadFile(string path)
         {
             string txt = Godot.FileAccess.GetFileAsString(path);
@@ -66,7 +95,7 @@ namespace GuitarProGamer
             if (d == null || d["tracks"] == null) return (null, I18n.T("The file is not a valid converted song."));
             var s = new SSong { Title = S(d["title"]), Artist = S(d["artist"]), Album = S(d["album"]), Year = S(d["year"]), Path = path };
             string dir = path.GetBaseDir();
-            if (S(d["audio"]) != "" && Godot.FileAccess.FileExists(dir.PathJoin(S(d["audio"])))) s.AudioPath = dir.PathJoin(S(d["audio"]));
+            s.AudioPath = ResolveRecording(path, S(d["audio"]));
             if (S(d["cover"]) != "" && Godot.FileAccess.FileExists(dir.PathJoin(S(d["cover"])))) s.CoverPath = dir.PathJoin(S(d["cover"]));
             if (d["cents"] != null) s.CentOffset = Cfg.Num(d["cents"]);
             if (d["beat_times"] is JsonArray bta) s.BeatTimes = bta.Select(v => Cfg.Num(v)).ToArray();

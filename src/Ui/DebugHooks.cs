@@ -512,6 +512,49 @@ namespace GuitarProGamer
                 recorded.Stop();
                 require(!audio.Playing, "stop silences recording");
                 recorded.QueueFree();
+                // Put the synthetic recording in an isolated library, with one
+                // silent row so selecting a recording is a genuine row change.
+                string library = ProjectSettings.GlobalizePath("user://listen-test");
+                System.IO.Directory.CreateDirectory(library);
+                var previousDir = Cfg.GetNode("songs_dir");
+                try
+                {
+                    song.AudioPath = library.PathJoin("tone.wav");
+                    app.Synth.NoteStream(40).SaveToWav(song.AudioPath);
+                    song.Tracks[0].Events.Add(new SEvent { Tick = 960, Dur = 960, Notes = { new SNote(6, 0, 40) } });
+                    SongEdit.BuildBeatTimes(song, .5);
+                    SongIO.Save(song, library.PathJoin("recorded.rsong"));
+                    song.Title = "No recording";
+                    song.AudioPath = "";
+                    SongIO.Save(song, library.PathJoin("silent.rsong"));
+                    Cfg.Set("songs_dir", library, false);
+                    app.Lib.Refresh();
+                    TreeItem Row(string name) => list.GetRoot()?.GetChildren().FirstOrDefault(t => t.GetTooltipText(0).EndsWith(name));
+                    for (int i = 0; i < 300 && Row("recorded.rsong") == null; i++)
+                        await app.ToSignal(app.GetTree(), SceneTree.SignalName.ProcessFrame);
+                    require(Row("recorded.rsong") != null && !app.Lib.Listening, "refresh does not autoplay a recording");
+                    Row("silent.rsong").Select(0);
+                    Row("recorded.rsong").Select(0);
+                    var player = app.Lib.GetChildren().OfType<AudioStreamPlayer>().Single();
+                    for (int i = 0; i < 300 && !player.Playing; i++)
+                        await app.ToSignal(app.GetTree(), SceneTree.SignalName.ProcessFrame);
+                    require(player.Playing && app.Lib.Preview == null, "selection plays the recording without opening preview");
+                    require(player.GetPlaybackPosition() >= .39, "audition skips the lead-in before the first beat");
+                    app.Lib.TogglePreview();
+                    require(!player.Playing && app.Lib.Preview != null, "preview takes over without doubling the audio");
+                    await WaitForSound(app.Lib.Preview, "Master");
+                    Row("silent.rsong").Select(0);
+                    Row("recorded.rsong").Select(0);
+                    require(app.Lib.Listening, "second recording selected");
+                    Row("silent.rsong").Select(0);
+                    await app.ToSignal(app.GetTree().CreateTimer(.2), SceneTreeTimer.SignalName.Timeout);
+                    require(!app.Lib.Listening && !player.Playing, "a stale load cannot start after changing rows");
+                }
+                finally
+                {
+                    Cfg.SetNode("songs_dir", previousDir, false);
+                    app.Lib.Refresh();
+                }
                 app.Dialogs.OpenSearch();
                 await WaitForSelection(app.Dialogs.Search.Lib.FindChildren("*", "Tree", true, false).OfType<Tree>().First());
                 app.Dialogs.Search.Lib.TogglePreview();

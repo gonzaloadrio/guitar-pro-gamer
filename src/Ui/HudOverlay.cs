@@ -133,7 +133,9 @@ namespace GuitarProGamer
             var live = app.Live?.State;
             if (live == null || !live.Active || live.Alpha <= 0.01f) return;
             float a = live.Alpha;
-            const float pw = 256f, ph = 60f;
+            bool compare = !live.IsChord && !live.OnTarget && live.TargetString > 0 && live.Markers.Count > 0 &&
+                (live.TargetString != live.Markers[0].String || live.TargetFret != live.Markers[0].Fret);
+            float pw = compare ? 318f : 256f, ph = compare ? 70f : 60f;
             float px = 28f;
             float py = immersive ? Size.Y - ph - 22f : app.Game.BottomTop - ph - 12f;
             if (!immersive && app.Game.ChordPanelView != null && app.Game.ChordPanelView.Visible)
@@ -153,6 +155,19 @@ namespace GuitarProGamer
             _liveBox.BgColor = new Color(0.028f, 0.062f, 0.135f, 0.88f * a);
             _liveBox.BorderColor = new Color(accent, 0.85f * a);
             DrawStyleBox(_liveBox, rect);
+
+            if (compare)
+            {
+                var played = live.Markers[0];
+                string PositionText(int str, int fret) => fret == 0
+                    ? I18n.F("String %d · open", str) : I18n.F("String %d · fret %d", str, fret);
+                Text(I18n.T("You played"), new(px + 14, py + 25), 15, new Color(accent, a), 94);
+                Text(PositionText(played.String, played.Fret), new(px + 111, py + 25), 16, new Color(UiSkin.Text, a), pw - 121);
+                DrawLine(new(px + 14, py + 34), new(px + pw - 14, py + 34), new Color(UiSkin.Border, a));
+                Text(I18n.T("Target"), new(px + 14, py + 57), 15, new Color(UiSkin.Cyan, a), 94);
+                Text(PositionText(live.TargetString, live.TargetFret), new(px + 111, py + 57), 17, new Color(UiSkin.Cyan, a), pw - 121);
+                return;
+            }
 
             string mainTxt = live.IsChord
                 ? (live.ChordName != "" ? live.ChordName : I18n.T("Chord"))
@@ -183,37 +198,16 @@ namespace GuitarProGamer
                 string posTxt = m.Fret == 0 ? I18n.F("S%d · open", m.String) : I18n.F("S%d · F%d", m.String, m.Fret);
                 Text(posTxt, new Vector2(rx + 15f, py + 24f), 15, new Color(UiSkin.Text, a), rw - 15f, HorizontalAlignment.Left, 2);
 
-                if (live.TargetString > 0 && !live.OnTarget)
+                if (live.TargetString > 0 && !live.OnTarget && live.TargetBend > 0)
                 {
-                    if (m.String == live.TargetString && m.Fret != live.TargetFret)
-                    {
-                        int df = live.TargetFret - m.Fret;
-                        string hint = live.TargetFret == 0
-                            ? I18n.T("← open")
-                            : df > 0 ? I18n.F("→ +%d  (F%d)", df, live.TargetFret) : I18n.F("← %d  (F%d)", df, live.TargetFret);
-                        Text(hint, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), rw, HorizontalAlignment.Left, 2);
-                        return;
-                    }
-                    if (m.String != live.TargetString)
-                    {
-                        bool above = (app.Highway?.ThickTop ?? true) ? live.TargetString > m.String : live.TargetString < m.String;
-                        string hint = (above ? "↑ " : "↓ ") + (live.TargetFret == 0
-                            ? I18n.F("S%d · open", live.TargetString)
-                            : I18n.F("S%d · F%d", live.TargetString, live.TargetFret));
-                        Text(hint, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), rw, HorizontalAlignment.Left, 2);
-                        return;
-                    }
-                    if (live.TargetBend > 0)
-                    {
-                        double targetCents = live.TargetBend * 100.0;
-                        float prog = (float)Math.Clamp(1.0 + live.Cents / Math.Max(targetCents, 50.0), 0.0, 1.0);
-                        string bendTxt = Highway3D.BendLabel(live.TargetBend);
-                        Text(bendTxt, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), 36f, HorizontalAlignment.Left, 2);
-                        float bx = rx + 34f, bw = Math.Max(40f, rw - 34f);
-                        DrawRect(new Rect2(bx, py + 39f, bw, 6f), new Color(UiSkin.Border, 0.7f * a));
-                        if (prog > 0f) DrawRect(new Rect2(bx, py + 39f, bw * prog, 6f), new Color(UiSkin.Gold, 0.95f * a));
-                        return;
-                    }
+                    double targetCents = live.TargetBend * 100.0;
+                    float prog = (float)Math.Clamp(1.0 + live.Cents / Math.Max(targetCents, 50.0), 0.0, 1.0);
+                    string bendTxt = Highway3D.BendLabel(live.TargetBend);
+                    Text(bendTxt, new Vector2(rx, py + 47f), 14, new Color(UiSkin.Gold, a), 36f, HorizontalAlignment.Left, 2);
+                    float bx = rx + 34f, bw = Math.Max(40f, rw - 34f);
+                    DrawRect(new Rect2(bx, py + 39f, bw, 6f), new Color(UiSkin.Border, 0.7f * a));
+                    if (prog > 0f) DrawRect(new Rect2(bx, py + 39f, bw * prog, 6f), new Color(UiSkin.Gold, 0.95f * a));
+                    return;
                 }
             }
             else

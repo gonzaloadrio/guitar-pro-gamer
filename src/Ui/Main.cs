@@ -202,8 +202,8 @@ namespace GuitarProGamer
             if (k.Keycode == Key.Escape)
             {
                 if (Result.Visible) Result.Hide();
-                else if (Dialogs.Search.Lib.Preview != null) Dialogs.Search.Lib.StopPreview();
-                else if (Lib.Preview != null) Lib.StopPreview();
+                else if (Dialogs.Search.Lib.Preview != null || Dialogs.Search.Lib.Listening) Dialogs.Search.Lib.StopPreview();
+                else if (Lib.Preview != null || Lib.Listening) Lib.StopPreview();
                 else if (Dialogs.CloseTop()) { }
                 else if (Screen == "game") Dialogs.OpenPause();
                 else if (Screen == "lib") ShowScreen("menu");

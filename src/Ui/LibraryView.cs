@@ -42,7 +42,12 @@ namespace GuitarProGamer
 
         public bool InDialog;
         readonly Main _app;
-        Button _previewBtn;
+        Button _previewBtn, _listenBtn;
+        readonly AudioStreamPlayer _recording = new();
+        Task<(AudioStream audio, double start)> _recordingLoad;
+        string _recordingPath;
+        double _listenDelay;
+        internal bool Listening => _recordingPath != null;
         VBoxContainer _middle, _details;
         internal SongPreview Preview { get; private set; }
         LineEdit _search; OptionButton _source, _sort, _tuning, _speed, _chords, _level, _trackBox; CheckBox _audio; Label _count; int _tab, _modeSel; readonly List<Button> _tabBtns = new(); readonly Button[] _modeBtns = new Button[3]; HSlider _spd; Label _spdL, _tuneLbl; OptionButton _cntBox; Button _tuneBtn;
@@ -175,7 +180,14 @@ namespace GuitarProGamer
             _list.AddThemeStyleboxOverride("selected_focus", active);
             _list.AddThemeStyleboxOverride("hovered", UiSkin.Box(Stage.Field, null, 3));
             _list.SetColumnClipContent(0, true);
-            _list.ItemSelected += () => { if (!_building && _list.GetSelected() is TreeItem it) { _sel = (int)it.GetMetadata(0); ShowDetail(_sel); } };
+            _list.ItemSelected += () =>
+            {
+                if (_building || _list.GetSelected() is not TreeItem it) return;
+                _sel = (int)it.GetMetadata(0);
+                ShowDetail(_sel);
+                // A filter refresh also selects a row, but shouldn't start music.
+                if (Preview == null && !Listening && _entries[_sel].Audio) Listen();
+            };
             _list.ItemActivated += PlaySelected;
             browser.AddChild(_list);
             _emptyLabel = Stage.Heading("", 31);
@@ -234,7 +246,15 @@ namespace GuitarProGamer
             _previewBtn = UiSkin.Btn(I18n.T("Preview"), TogglePreview, "play");
             _previewBtn.FocusMode = FocusModeEnum.All;
             _previewBtn.AddThemeColorOverride("font_color", Stage.Mint);
-            cc.AddChild(UiSkin.Row(_dInfo, _previewBtn));
+            _listenBtn = UiSkin.IconBtn("play", I18n.T("Listen to recording"), () =>
+            {
+                if (Listening) StopListening();
+                else Listen();
+            }, w: 38, h: 36);
+            _listenBtn.FocusMode = FocusModeEnum.All;
+            _recording.Finished += StopListening;
+            AddChild(_recording);
+            cc.AddChild(UiSkin.Row(_dInfo, _listenBtn, _previewBtn));
             _middle = UiSkin.Col(0);
             _middle.SizeFlagsVertical = SizeFlags.ExpandFill;
             cc.AddChild(_middle);
@@ -406,6 +426,7 @@ namespace GuitarProGamer
         {
             // Defer rebuilding the tree while the converter covers it.
             if (!IsVisibleInTree() || _app.Dialogs.Conv.Visible) return;
+            if (Listening) UpdateListening(dt);
             if (_catalog != null)
             {
                 if (_catalog.IsCompleted) FinishRefresh();
@@ -854,10 +875,63 @@ namespace GuitarProGamer
             }
         }
 
+        void Listen()
+        {
+            if (_sel < 0 || !IsVisibleInTree()) return;
+            var entry = _entries[_sel];
+            if (!entry.Audio || entry.Unconverted) return;
+            StopPreview();
+            _recordingPath = entry.Path;
+            _listenDelay = .12; // Skip intermediate rows during rapid navigation.
+            _listenBtn.Icon = UiSkin.Icon("stop");
+            _listenBtn.TooltipText = I18n.T("Stop");
+        }
+
+        void UpdateListening(double dt)
+        {
+            if (_recording.Stream != null || (_listenDelay -= dt) > 0) return;
+            if (_recordingLoad == null)
+            {
+                string path = _recordingPath;
+                _recordingLoad = Task.Run(() =>
+                {
+                    var (audio, start) = SongIO.RecordingInfo(path);
+                    return (audio == "" ? null : AudioControl.LoadStream(audio), start);
+                });
+            }
+            if (!_recordingLoad.IsCompleted) return;
+            if (!_recordingLoad.IsCompletedSuccessfully || _recordingLoad.Result.audio == null)
+            {
+                StopListening();
+                _listenBtn.Disabled = true;
+                _listenBtn.TooltipText = I18n.T("Recording unavailable");
+                return;
+            }
+            var (stream, start) = _recordingLoad.Result;
+            _recording.Stream = stream;
+            _recordingLoad = null;
+            _recording.VolumeDb = Mathf.LinearToDb((float)Cfg.GetD("backing_vol", .8));
+            _recording.Play(start < stream.GetLength() ? (float)start : 0f);
+        }
+
+        void StopListening()
+        {
+            if (!Listening) return;
+            // Only the current task is polled. A late load cannot restart a previous song.
+            _recordingPath = null;
+            _recordingLoad = null;
+            _recording.Stop();
+            _recording.Stream = null;
+            _listenBtn.Icon = UiSkin.Icon("play");
+            _listenBtn.TooltipText = I18n.T("Listen to recording");
+        }
+
         internal void TogglePreview()
         {
             if (Preview != null) { StopPreview(); return; }
             if (_sel < 0 || _entries[_sel].Unconverted || !IsVisibleInTree()) return;
+            StopListening();
+            _listenBtn.Hide();
             _details.Hide();
             _previewBtn.Text = I18n.T("Close");
             _previewBtn.Icon = UiSkin.Icon("close");
@@ -867,11 +941,13 @@ namespace GuitarProGamer
 
         internal void StopPreview()
         {
+            StopListening();
             if (Preview == null) return;
             Preview.Stop();
             Preview.QueueFree();
             Preview = null;
             _details.Show();
+            _listenBtn.Visible = _sel >= 0 && _entries[_sel].Audio;
             _previewBtn.Text = I18n.T("Preview");
             _previewBtn.Icon = UiSkin.Icon("play");
         }
@@ -879,6 +955,7 @@ namespace GuitarProGamer
         void ShowDetail(int idx)
         {
             bool has = idx >= 0;
+            if (Listening && (!has || _entries[idx].Path != _recordingPath || !_entries[idx].Audio)) StopListening();
             if (Preview != null && (!has || !Preview.Matches(_entries[idx].Path, TrackIndex))) StopPreview();
             _list.Visible = _card.Visible = has;
             _empty.Visible = !has;
@@ -897,7 +974,10 @@ namespace GuitarProGamer
                 _packageStatus.Text = I18n.T("Convert this package to play or preview the song.");
                 return;
             }
-                        _dTitle.Text = _dTitle.TooltipText = e.Title;
+            _listenBtn.Visible = e.Audio && Preview == null;
+            _listenBtn.Disabled = false;
+            if (!Listening) _listenBtn.TooltipText = I18n.T("Listen to recording");
+            _dTitle.Text = _dTitle.TooltipText = e.Title;
             _dArtist.Text = e.Artist;
             var bits = new List<string>();
             if (e.Bpm > 0) bits.Add($"{e.Bpm:0} BPM");

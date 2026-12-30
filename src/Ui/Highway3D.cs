@@ -582,6 +582,22 @@ namespace GuitarProGamer
             UpdateLiveMarkers(n, now, cx, halfW);
         }
 
+        // A wide open-string target can cover several frets, including adjacent rows.
+        // Leave the actual position in the HUD when the two shapes would collide.
+        bool CoversNote(double x, double y, double w, double h)
+        {
+            foreach (var g in _gems)
+            {
+                if (!g.Root.Visible || !g.Body.Visible) continue;
+                var pos = g.Root.Position;
+                if (pos.Z < -1.5f) continue;
+                var size = g.Body.Scale;
+                if (Math.Abs(x - pos.X) < (w + size.X) * .5 + .12 &&
+                    Math.Abs(y - pos.Y) < (h + size.Y) * .5 + .08) return true;
+            }
+            return false;
+        }
+
         void UpdateLiveMarkers(int n, double now, double cx, double halfW)
         {
             int count = Live != null && Live.Active ? Math.Min(Live.Markers.Count, _liveSlots.Count) : 0;
@@ -600,6 +616,11 @@ namespace GuitarProGamer
                 double w = open ? (m.OpenSolo ? 2.95 : 0.74) : FW * 0.98;
                 double h = Live.IsChord ? 0.28 : (open && m.OpenSolo ? 0.56 : 0.62);
                 double x = open ? OpenX(cx, halfW, m.OpenSolo) : FretX(m.Fret);
+                if (!m.OnTarget && !Live.IsChord && CoversNote(x, y, w * pulse, h * pulse))
+                {
+                    slot.Root.Hide();
+                    continue;
+                }
                 Color col = m.OnTarget
                     ? UiSkin.Green
                     : m.HasTarget
@@ -776,6 +797,8 @@ namespace GuitarProGamer
                 double x = nt.Fret == 0 ? openX : FretX(nt.Fret);
                 var sc = StrCol(nt.String);
                 _glow[nt.String] = (now, gcol);
+                // A retry leaves the target on screen. Don't burst over its text.
+                if (!good && Player.Waiting && fx.Idx == Player.Ei) continue;
                 var p = new Vector3((float)x, (float)y, (float)z + 0.1f);
                 float size = grade switch { "perfect" => 2.2f, "good" => 1.8f, "ok" => 1.4f, "wrong" => 1.9f, _ => 1.5f };
                 SpawnRing(p, new Color(gcol, opacity), size + level * .22f, .5, !good);
