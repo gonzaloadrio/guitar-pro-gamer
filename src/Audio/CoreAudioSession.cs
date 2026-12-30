@@ -27,8 +27,8 @@ namespace GuitarProGamer
     {
         public static bool IsSupported => CoreAudioNative.IsSupported;
 
-        public static readonly int[] StandardBufferSizes = { 64, 128, 256, 512, 0 };
-        public static readonly int[] StandardSampleRates = { 44100, 48000, 96000, 0 };
+        public static readonly int[] StandardBufferSizes = { 32, 64, 128, 256, 512, 1024, 0 };
+        public static readonly int[] StandardSampleRates = { 44100, 48000, 88200, 96000, 176400, 192000, 0 };
 
         readonly AsioRingBuffer _ring = new(32768);
         readonly AsioRingBuffer _outRing = new(32768);

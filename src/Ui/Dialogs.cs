@@ -709,11 +709,13 @@ namespace GuitarProGamer
             {
                 int wantBuf = Cfg.GetI("ca_buf", 128);
                 int bufIdx = Array.IndexOf(CoreAudioSession.StandardBufferSizes, wantBuf);
-                CoreAudioBufBox.Select(bufIdx >= 0 ? bufIdx : 1);
+                if (bufIdx < 0) bufIdx = Array.IndexOf(CoreAudioSession.StandardBufferSizes, 128);
+                CoreAudioBufBox.Select(Math.Max(bufIdx, 0));
 
                 int wantRate = Cfg.GetI("ca_rate", 48000);
                 int rateIdx = Array.IndexOf(CoreAudioSession.StandardSampleRates, wantRate);
-                CoreAudioRateBox.Select(rateIdx >= 0 ? rateIdx : 1);
+                if (rateIdx < 0) rateIdx = Array.IndexOf(CoreAudioSession.StandardSampleRates, 48000);
+                CoreAudioRateBox.Select(Math.Max(rateIdx, 0));
             }
             finally { _filling = prev; }
             if (_coreAudioFormatRow != null) _coreAudioFormatRow.Visible = IsCoreAudioSelected;
