@@ -543,7 +543,17 @@ namespace GuitarProGamer
             if (UsingDuplex)
             {
                 if (UsingAsio) _asio.RefreshLatenciesIfNeeded();
-                else _jack.RefreshLatenciesIfNeeded();
+                else
+                {
+                    if (_jack.ConsumeSampleRateChange(out double newRate))
+                    {
+                        _ampDsp.Prepare(newRate);
+                        _ampDsp.SetParams(P_, Muted);
+                        Vst.ConfigureAudio(newRate, Math.Max(_jack.BufferSize, 4096));
+                        GD.Print($"[audio]   JACK sample rate updated in-place to {newRate} Hz (buf={_jack.BufferSize})");
+                    }
+                    _jack.RefreshLatenciesIfNeeded();
+                }
                 bool gotIn = false;
                 double pk = 0;
                 for (int iter = 0; iter < 4; iter++)

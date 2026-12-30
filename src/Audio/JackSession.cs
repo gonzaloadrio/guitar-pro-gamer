@@ -57,6 +57,7 @@ namespace GuitarProGamer
         int _streaming;
         int _resetRequested;
         int _latenciesChanged;
+        int _rateChanged;
         int _firstCallback;
         int _bufferSize;
         int _inputLatency;
@@ -189,6 +190,7 @@ namespace GuitarProGamer
             _duplexProcess = duplexProcess;
             _resetRequested = 0;
             _latenciesChanged = 0;
+            _rateChanged = 0;
             _firstCallback = 0;
 
             IntPtr client;
@@ -451,8 +453,11 @@ namespace GuitarProGamer
             double prev = Volatile.Read(ref _sampleRate);
             if (nframes > 0 && Math.Abs(nframes - prev) > 1.0)
             {
+                // PipeWire switches the graph sample rate asynchronously after jack_connect.
+                // Handle it in-place rather than tearing down the client (which would revert the graph rate and loop).
                 Volatile.Write(ref _sampleRate, nframes);
-                Volatile.Write(ref _resetRequested, 1);
+                Volatile.Write(ref _rateChanged, 1);
+                Volatile.Write(ref _latenciesChanged, 1);
             }
             return 0;
         }
@@ -555,6 +560,19 @@ namespace GuitarProGamer
         }
 
         public bool ConsumeResetRequest() => Interlocked.Exchange(ref _resetRequested, 0) != 0;
+
+        public bool ConsumeSampleRateChange(out double newRate)
+        {
+            if (Interlocked.Exchange(ref _rateChanged, 0) == 0)
+            {
+                newRate = SampleRate;
+                return false;
+            }
+            newRate = SampleRate;
+            _gameOutRing = new AsioGameQueue(newRate, Math.Max(BufferSize, 64));
+            _resamplePos = 0.0;
+            return true;
+        }
 
         public void RefreshLatenciesIfNeeded()
         {
