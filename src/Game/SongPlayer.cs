@@ -25,11 +25,31 @@ namespace GuitarProGamer
         public bool Waiting;
         public const double LearnWindow = .20;
         public double ArmedTime;
+        int NextTargetTick()
+        {
+            int end = HasLoop ? Loop.b : Track.EndTick;
+            for (int i = Ei + 1; i < Track.Events.Count && Track.Events[i].Tick < end; i++)
+                if (Track.Events[i].Scored) return Track.Events[i].Tick;
+            return end;
+        }
+
+        // A little more time on widely spaced targets avoids cutting a recording
+        // for a small delay. Keep the original deadline on fast passages.
+        public double LateWindow
+        {
+            get
+            {
+                if (!Waiting || SyncTps <= 0 || Song?.HasAudio != true || CurrentEvent() is not SEvent target)
+                    return LearnWindow;
+                double gap = (NextTargetTick() - target.Tick) / SyncTps;
+                return Math.Clamp(gap / 4, LearnWindow, .30);
+            }
+        }
         // A target can be active while the song is still moving.
         public bool Holding { get; private set; }
         public void CheckDeadline(double now, double latency, double analysisUntil)
         {
-            if (!Waiting || Holding || now <= Math.Max(ArmedTime + LearnWindow + latency, analysisUntil)) return;
+            if (!Waiting || Holding || now <= Math.Max(ArmedTime + LateWindow + latency, analysisUntil)) return;
             Holding = true;
             _releaseLead = 0;
             // The accompaniment may have advanced during the timing window.
@@ -183,18 +203,15 @@ namespace GuitarProGamer
             if (!Holding && CurrentEvent() is SEvent target && SyncTps > 0)
             {
                 int boundary = HasLoop ? Loop.b : Track.EndTick;
-                int nextTick = boundary;
-                for (int i = Ei + 1; i < Track.Events.Count && Track.Events[i].Tick < boundary; i++)
-                {
-                    if (!Track.Events[i].Scored) continue;
-                    nextTick = Track.Events[i].Tick;
-                    break;
-                }
-                // Keep the original beat for ordinary attacks. Only discard
-                // overrun that would eat the next target or exceed its grace.
-                // The transition also needs four lead lengths before a loop wraps.
-                double maxLead = Math.Min(SyncTps * LearnWindow, (boundary - from) / 5);
-                double limit = Math.Min(from + maxLead, target.Tick + .8 * (nextTick - target.Tick));
+                int gap = NextTargetTick() - target.Tick;
+                // Analysis finishes after the attack. Rewinding the backing clock
+                // by that delay on every note causes repeated audible seeks.
+                double maxLead = SyncTps * LearnWindow;
+                if (Song.HasAudio) maxLead = Math.Max(maxLead, gap * .5);
+                // Leave room for the next attack and smooth out the visual lead
+                // before the end of the pass.
+                maxLead = Math.Min(maxLead, (boundary - from) / 5);
+                double limit = Math.Min(from + maxLead, target.Tick + .8 * gap);
                 Pos = SyncPos = _releasePos = Math.Max(target.Tick, Math.Min(Pos, limit));
                 _releaseLead = _releasePos - from;
             }

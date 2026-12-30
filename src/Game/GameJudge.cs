@@ -243,7 +243,8 @@ namespace GuitarProGamer
             double onset = waitJob?.Onset ?? lastOnset;
             double onsetLatency = waitJob?.Latency ?? lastOnsetLatency;
             double analysisUntil = 0;
-            if (onset > 0 && onset != waitRejected && Math.Abs(onset - onsetLatency - Player.ArmedTime) <= SongPlayer.LearnWindow)
+            double offset = onset - onsetLatency - Player.ArmedTime;
+            if (onset > 0 && onset != waitRejected && offset >= -SongPlayer.LearnWindow && offset <= Player.LateWindow)
             {
                 double extra = .30;
                 if (Player.CurrentEvent() is SEvent target)
@@ -366,7 +367,15 @@ namespace GuitarProGamer
                     heard > 0 ? I18n.F("Heard %s · try %s", Chords.MidiName((int)Math.Round(69 + 12 * Math.Log2(heard / 440))), Chords.MidiName(notes[0].Target)) :
                     I18n.T("Play one string clearly");
                 Sess.BannerUntil = now + 2.0;
-                if (cents != null && Math.Abs(cents.Value) <= 100.0)
+                if (job.Single && notes[0].Fret == 0 && notes[0].Bend == 0 && cents >= 75)
+                {
+                    var live = app.Live.State;
+                    bool fretted = live.Active && live.Markers.Count == 1 &&
+                        live.Markers[0].String == notes[0].String && live.Markers[0].Fret > 0;
+                    Sess.BannerText = I18n.F(fretted ? "Release the fret and play string %d open" :
+                        "Play: string %d open", notes[0].String);
+                }
+                else if (cents != null && Math.Abs(cents.Value) <= 100.0)
                 {
                     Sess.BannerText = I18n.F("Out of tune: %s (%+d cents)", I18n.T(cents > 0 ? "sharp" : "flat"), (int)Math.Round(cents.Value));
                     Sess.BannerUntil = SongPlayer.NowS() + 1.2;

@@ -571,6 +571,36 @@ namespace GuitarProGamer
                 Check(p.VisualPos(0) == start + interval, "seek clears release motion");
             }
 
+            // Sparse Learn targets with recorded audio. A correct pluck may be
+            // confirmed well after 200 ms once device and analysis delays are included.
+            var sparse = SongEdit.NewSong("Recorded exercise", 162, 10);
+            sparse.AudioPath = "test.ogg";
+            SongEdit.BuildBeatTimes(sparse, 0);
+            var rhythm = sparse.Tracks[0];
+            foreach (var m in rhythm.Measures)
+                rhythm.Events.Add(new SEvent { Tick = m.Start, Dur = 960, Notes = { new SNote(6, 0, 40) } });
+            var learn = new SongPlayer { WaitMode = true };
+            learn.SetSong(sparse);
+            learn.SetTrack(rhythm);
+            learn.Play(false);
+            learn.SyncTps = 162 * SongModel.TPQ / 60.0;
+            double rewind = 0;
+            foreach (double delay in new[] { .18, .24, .28, .32, .36, .44 })
+            {
+                learn.Waiting = learn.HasSync = true;
+                learn.ArmedTime = 10;
+                learn.Pos = learn.SyncPos = learn.CurrentEvent().Tick + delay * learn.SyncTps;
+                double before = sparse.AudioTimeAt(learn.Pos);
+                learn.Release();
+                rewind += before - sparse.AudioTimeAt(learn.Pos);
+            }
+            Check(Math.Abs(rewind) < .0001, $"late confirmations do not rewind recorded audio ({rewind * 1000:F0} ms)");
+            learn.Waiting = true;
+            learn.CheckDeadline(10.32, .08, 0);
+            Check(!learn.Holding, "sparse recorded exercise allows a slightly late attack");
+            learn.CheckDeadline(10.40, .08, 0);
+            Check(learn.Holding && learn.Pos == learn.CurrentEvent().Tick, "missing a note still pauses on its target");
+
             var loopSong = SongEdit.NewSong("Last note", 120, 2);
             var tr = loopSong.Tracks[0];
             int last = tr.Measures[1].Start - 240;

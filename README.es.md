@@ -60,7 +60,9 @@ En la biblioteca, **Para empezar** muestra versiones sin acordes, hasta el trast
 
 Elige **Mi nivel** para que el juego seleccione una versión. El desplegable **Auto** permite elegir otra pista y recuerda tu elección para esa canción y nivel. Los filtros y la dificultad se aplican a la versión que tocarás. Las estrellas indican tu progreso.
 
-Pulsa **Vista previa** en la ficha para ver el mástil en miniatura al 100 % de velocidad. Oirás la grabación si está disponible o las notas guía de la pista elegida. Puedes pausar, arrastrar la barra o abrir **Compás** para saltar a una sección. Pulsa **Cerrar** o `Esc` para volver a la ficha sin alterar la partida.
+Al seleccionar una canción con grabación, oirás el audio sin salir de la biblioteca. Puedes pararlo con el botón **Parar** o con `Esc`.
+
+Pulsa **Vista previa** para escuchar la grabación sincronizada con el mástil en miniatura al 100 % de velocidad. Si no hay grabación, oirás las notas guía de la pista elegida. Puedes pausar, arrastrar la barra o abrir **Compás** para saltar a una sección. Pulsa **Cerrar** o `Esc` para volver a la ficha sin alterar la partida.
 
 La ficha muestra la afinación y los trastes o diagramas de acordes. En **Aprender**, el modo inicial, la canción espera a que toques cada nota. **Tocar** inicia **Reto**, que sigue el ritmo y puntúa. **Escuchar** reproduce la canción sin puntuar. El menú **•••** reúne la edición y la gestión del archivo.
 
