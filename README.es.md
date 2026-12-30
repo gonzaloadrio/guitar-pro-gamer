@@ -53,6 +53,14 @@ godot-mono --path .               # o abre el proyecto en el editor de Godot
 > `MSBuildEnableWorkloadResolver=false dotnet build` (la misma variable sirve al lanzar Rider / Godot).
 > El proyecto añade los paquetes locales de Godot si existe el directorio del paquete de Arch.
 
+## Publicaciones de escritorio
+
+[Desktop release](.github/workflows/desktop-release.yml) ejecuta las seis suites automáticas y empaqueta Linux x64, Windows x64 y macOS universal en cada PR a `master`. Al actualizar `master`, repite las comprobaciones y publica las tres descargas con las sumas SHA256 y las notas de cambios. Las PR no publican versiones.
+
+Cada publicación incrementa el último número de la etiqueta estable más reciente `vX.Y.Z`. El proceso actualiza las versiones de Godot y .NET en una copia temporal. Si el commit ya está publicado, se omite la publicación. Para reintentar una compilación fallida, elige **Actions → Desktop release → Run workflow** en `master`.
+
+En Linux con .NET 10, Git, curl, zip y unzip, ejecuta `ci/desktop.sh v0.1.2` para probar y empaquetar el último commit local. Descarga el editor y las plantillas de Godot y guarda los resultados en `bin/releases/v0.1.2/`. Puedes definir `GODOT_CACHE` con una ruta absoluta para reutilizar las descargas verificadas.
+
 ## Menú y biblioteca
 
 El menú ofrece una primera lección de cuerdas al aire o permite retomar la última sesión.

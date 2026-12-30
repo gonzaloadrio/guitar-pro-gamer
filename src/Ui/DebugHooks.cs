@@ -456,6 +456,8 @@ namespace GuitarProGamer
                 await WaitForSelection(list);
                 var first = list.GetSelected();
                 require(first != null && GodotObject.IsInstanceValid(first), "rapid tab changes keep a live selection");
+                // Loading stats can reorder and rebind the rows while the preview starts.
+                string firstSong = first.GetTooltipText(0);
                 app.Lib.TogglePreview();
                 var preview = app.Lib.Preview;
                 await WaitForSound(preview, "Click");
@@ -481,7 +483,7 @@ namespace GuitarProGamer
                 app.Lib.RevealFile = file => { revealed = file; return System.Threading.Tasks.Task.FromResult(Error.Ok); };
                 actions.EmitSignal(PopupMenu.SignalName.AboutToPopup);
                 app.Lib.GuitarMove(GuitarNav.Move.Next);
-                require(list.GetSelected() != first && app.Lib.Preview == null && !clock.Playing, "change selection stops preview");
+                require(list.GetSelected().GetTooltipText(0) != firstSong && app.Lib.Preview == null && !clock.Playing, "change selection stops preview");
                 actions.EmitSignal(PopupMenu.SignalName.IdPressed, 1);
                 require(revealed == ProjectSettings.GlobalizePath(clock.Song.Path) && System.IO.File.Exists(revealed),
                     "show in folder keeps the original song's absolute filename");
@@ -491,7 +493,7 @@ namespace GuitarProGamer
                 require(revealed != original && System.IO.File.Exists(revealed), "reopening the menu targets the new selection");
                 app.Lib.RevealFile = reveal;
                 app.Lib.GuitarMove(GuitarNav.Move.Prev);
-                require(list.GetSelected() == first, "previous song");
+                require(list.GetSelected().GetTooltipText(0) == firstSong, "previous song");
                 app.Lib.TogglePreview();
                 app.Dialogs.Tuner.OpenTuner();
                 require(app.Lib.Preview == null, "opening tuner cancels pending preview");

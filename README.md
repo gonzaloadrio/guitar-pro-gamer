@@ -73,6 +73,14 @@ godot-mono --path .               # or open the project in the Godot editor
 > `MSBuildEnableWorkloadResolver=false dotnet build` (the same variable works when launching Rider / Godot).
 > The project adds the local Godot packages as a restore source when the Arch package directory exists.
 
+## Desktop releases
+
+[Desktop release](.github/workflows/desktop-release.yml) runs the six automated suites and packages Linux x64, Windows x64 and universal macOS on pull requests to `master`. A push to `master` repeats those checks and publishes the three downloads, SHA256 checksums and generated notes. Pull requests cannot publish.
+
+Each release increments the patch number of the latest stable `vX.Y.Z` tag. The build sets the Godot and .NET versions in a temporary copy. Rerunning the workflow on a published commit skips publication. To retry a failed build, run **Actions → Desktop release → Run workflow** on `master`.
+
+On Linux with .NET 10, Git, curl, zip and unzip, run `ci/desktop.sh v0.1.2` to test and package the committed HEAD locally. It downloads the pinned Godot editor and templates and writes to `bin/releases/v0.1.2/`. Set `GODOT_CACHE` to an absolute directory to reuse the verified downloads.
+
 ## Controls
 
 Playback hides the controls by default. Click to pause and show them again. **Controls** opens track selection, bar navigation, visual aids and volume controls.
