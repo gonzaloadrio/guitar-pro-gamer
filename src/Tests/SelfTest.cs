@@ -519,6 +519,72 @@ namespace GuitarProGamer
                 $"coreaudio probe safe without throwing (supported={supported}, in={probedIn?.Length}, out={probedOut?.Length})");
         }
 
+        void JackChecks()
+        {
+            GD.Print("== jack");
+            var groups = JackSession.GroupPorts(new[]
+            {
+                "Scarlett 2i2 3rd Gen 0:capture_AUX0",
+                "",
+                "   ",
+                "Scarlett 2i2 3rd Gen 0:capture_AUX1",
+                "system:capture_1",
+                "system:capture_2",
+            });
+            Check(groups.Count == 2 &&
+                groups[0].Name == "Scarlett 2i2 3rd Gen 0" &&
+                groups[0].Ports.SequenceEqual(new[] { "Scarlett 2i2 3rd Gen 0:capture_AUX0", "Scarlett 2i2 3rd Gen 0:capture_AUX1" }) &&
+                groups[1].Name == "system" &&
+                groups[1].Ports.SequenceEqual(new[] { "system:capture_1", "system:capture_2" }),
+                "jack port grouping handles PipeWire and JACK2 clients");
+
+            var inDescs = JackSession.BuildChannelDescs(groups[0], true);
+            Check(inDescs.Length == 2 && inDescs[0].IsInput && inDescs[0].Name == "capture_AUX0" && inDescs[1].Name == "capture_AUX1",
+                "jack input channel descriptors strip client prefix");
+            var inChoices = AsioChannelChoice.BuildInputChoices(inDescs);
+            Check(inChoices.Count == 3 && inChoices[0].Id == "0" && inChoices[1].Id == "1" && inChoices[2].Id == "0+1",
+                "jack input choices expose mono and stereo pair");
+            var inCh1 = AsioChannelChoice.Resolve(inDescs, "1");
+            Check(!inCh1.IsStereo && inCh1.Left == 1 && inCh1.Id == "1", "jack input channel resolve mono");
+            var inPair = AsioChannelChoice.Resolve(inDescs, "0+1");
+            Check(inPair.IsStereo && inPair.Left == 0 && inPair.Right == 1, "jack input channel resolve stereo pair");
+
+            var outGroups = JackSession.GroupPorts(new[]
+            {
+                "Scarlett 2i2 3rd Gen Headphones / Line 1-2:playback_FL",
+                "Scarlett 2i2 3rd Gen Headphones / Line 1-2:playback_FR",
+            });
+            var outDescs = JackSession.BuildChannelDescs(outGroups[0], false);
+            var outChoices = AsioChannelChoice.BuildOutputChoices(outDescs);
+            var outPair = AsioChannelChoice.ResolveOutput(outDescs, "0+1");
+            Check(outDescs.Length == 2 && !outDescs[0].IsInput && outDescs[0].Name == "playback_FL" &&
+                outChoices.Count == 1 && outChoices[0].Id == "0+1" && outPair.IsStereo && outPair.Left == 0 && outPair.Right == 1,
+                "jack output descriptors resolve stereo playback pair");
+
+            var emptyDescs = JackSession.BuildChannelDescs(new JackDeviceGroup("empty", Array.Empty<string>()), true);
+            Check(emptyDescs.Length == 0 && JackSession.GroupPorts(null).Count == 0, "jack helpers handle empty inputs");
+            Check(JackSession.BuildPipeWireLatencySpec(64, 48000) == "64/48000" &&
+                JackSession.BuildPipeWireLatencySpec(0, 96000) == "128/96000" &&
+                JackSession.BuildPipeWireLatencySpec(256, 0) == "256/48000" &&
+                JackSession.BuildPipeWireLatencySpec(0, 0) == null,
+                "jack PipeWire latency spec formats buffer and sample rate");
+            if (OperatingSystem.IsLinux())
+            {
+                const string envKey = "GPG_TEST_NATIVE_ENV";
+                JackNative.SetNativeEnv(envKey, "64/96000");
+                bool setOk = JackNative.GetNativeEnv(envKey) == "64/96000";
+                JackNative.SetNativeEnv(envKey, null);
+                bool unsetOk = JackNative.GetNativeEnv(envKey) == null;
+                Check(setOk && unsetOk, "jack native POSIX setenv/unsetenv round trip");
+            }
+
+            bool supported = JackSession.IsSupported;
+            var probedIn = JackSession.ListInputDevices();
+            var probedOut = JackSession.ListOutputDevices();
+            Check(probedIn != null && probedOut != null,
+                $"jack probe safe without throwing (supported={supported}, in={probedIn?.Length}, out={probedOut?.Length})");
+        }
+
         void AttackChecks()
         {
             GD.Print("== repeated notes");
@@ -1237,6 +1303,7 @@ namespace GuitarProGamer
             NavChecks();
             TuningAdaptChecks();
             AsioChecks();
+            JackChecks();
             CoreAudioChecks();
             VstChecks();
             LiveMonitorChecks();

@@ -23,7 +23,7 @@ namespace GuitarProGamer
     }
 
     /// <summary>Full-duplex real-time macOS CoreAudio HAL session (equivalent to AsioSession on Windows).</summary>
-    public sealed class CoreAudioSession : IDisposable
+    public sealed class CoreAudioSession : IDisposable, IDuplexSession
     {
         public static bool IsSupported => CoreAudioNative.IsSupported;
 

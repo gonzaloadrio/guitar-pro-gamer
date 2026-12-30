@@ -308,6 +308,7 @@ namespace GuitarProGamer
                 Access = FileDialog.AccessEnum.Filesystem,
                 Title = I18n.T("Select a VST3 plugin"),
                 Filters = new[] { "*.vst3 ; VST3 plugins" },
+                ShowHiddenFiles = true,
                 UseNativeDialog = false,
             };
             _browse.FileSelected += p => AddPath(p, VstRack.DefaultPluginName(p));
