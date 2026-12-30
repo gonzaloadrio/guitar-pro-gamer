@@ -707,11 +707,13 @@ namespace GuitarProGamer
             {
                 int wantBuf = Cfg.GetI("jack_buf", 128);
                 int bufIdx = Array.IndexOf(JackSession.StandardBufferSizes, wantBuf);
-                JackBufBox.Select(bufIdx >= 0 ? bufIdx : 1);
+                if (bufIdx < 0) bufIdx = Array.IndexOf(JackSession.StandardBufferSizes, 128);
+                JackBufBox.Select(Math.Max(bufIdx, 0));
 
                 int wantRate = Cfg.GetI("jack_rate", 48000);
                 int rateIdx = Array.IndexOf(JackSession.StandardSampleRates, wantRate);
-                JackRateBox.Select(rateIdx >= 0 ? rateIdx : 1);
+                if (rateIdx < 0) rateIdx = Array.IndexOf(JackSession.StandardSampleRates, 48000);
+                JackRateBox.Select(Math.Max(rateIdx, 0));
             }
             finally { _filling = prev; }
             if (_jackFormatRow != null) _jackFormatRow.Visible = IsJackSelected;
