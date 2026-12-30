@@ -57,6 +57,7 @@ namespace GuitarProGamer
         int _streaming;
         int _resetRequested;
         int _latenciesChanged;
+        int _firstCallback;
         int _bufferSize;
         int _inputLatency;
         int _outputLatency;
@@ -188,19 +189,20 @@ namespace GuitarProGamer
             _duplexProcess = duplexProcess;
             _resetRequested = 0;
             _latenciesChanged = 0;
+            _firstCallback = 0;
 
             IntPtr client;
             int status;
             string latSpec = BuildPipeWireLatencySpec(config.PreferredBufferSize, config.PreferredSampleRate);
-            string prevPwLatency = System.Environment.GetEnvironmentVariable("PIPEWIRE_LATENCY");
+            string prevPwLatency = JackNative.GetNativeEnv("PIPEWIRE_LATENCY");
             try
             {
-                if (latSpec != null) System.Environment.SetEnvironmentVariable("PIPEWIRE_LATENCY", latSpec);
+                if (latSpec != null) JackNative.SetNativeEnv("PIPEWIRE_LATENCY", latSpec);
                 client = JackNative.ClientOpen("GuitarProGamer", JackNative.JackNoStartServer, out status);
             }
             finally
             {
-                if (latSpec != null) System.Environment.SetEnvironmentVariable("PIPEWIRE_LATENCY", prevPwLatency);
+                if (latSpec != null) JackNative.SetNativeEnv("PIPEWIRE_LATENCY", prevPwLatency);
             }
             if (client == IntPtr.Zero)
                 return $"Could not connect to JACK / PipeWire server (status {status}).";
@@ -382,6 +384,13 @@ namespace GuitarProGamer
         {
             if (Volatile.Read(ref _streaming) == 0 || nframes == 0) return 0;
             int n = (int)nframes;
+            if (n != Volatile.Read(ref _bufferSize))
+            {
+                Volatile.Write(ref _bufferSize, n);
+                Volatile.Write(ref _latenciesChanged, 1);
+            }
+            if (Interlocked.Exchange(ref _firstCallback, 1) == 0)
+                Volatile.Write(ref _latenciesChanged, 1);
             int inCount = _inPorts.Length;
             int outCount = _outPorts.Length;
             if (_inFloat.Length == 0 || n > _inFloat[0].Length || n > _outFloat[0].Length)

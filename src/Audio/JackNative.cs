@@ -47,6 +47,9 @@ namespace GuitarProGamer
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SetBufferSizeFn(IntPtr client, uint nframes);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void PortGetLatencyRangeFn(IntPtr port, int mode, out JackLatencyRange range);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void FreeFn(IntPtr ptr);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr GetEnvFn([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SetEnvFn([MarshalAs(UnmanagedType.LPUTF8Str)] string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string value, int overwrite);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int UnsetEnvFn([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
         static readonly string[] Candidates =
         {
@@ -59,6 +62,10 @@ namespace GuitarProGamer
         static readonly object LoadGate = new();
         static bool _tried;
         static IntPtr _lib;
+        static bool _triedLibc;
+        static GetEnvFn _getenv;
+        static SetEnvFn _setenv;
+        static UnsetEnvFn _unsetenv;
 
         static ClientOpenFn _clientOpen;
         static ClientCloseFn _clientClose;
@@ -158,6 +165,43 @@ namespace GuitarProGamer
         public static uint GetBufferSize(IntPtr client) => _getBufferSize(client);
         public static int SetBufferSize(IntPtr client, uint nframes) => _setBufferSize != null && client != IntPtr.Zero ? _setBufferSize(client, nframes) : -1;
         public static void PortGetLatencyRange(IntPtr port, int mode, out JackLatencyRange range) => _portGetLatencyRange(port, mode, out range);
+
+        static void EnsureLibcEnv()
+        {
+            if (_triedLibc) return;
+            _triedLibc = true;
+            if (!OperatingSystem.IsLinux()) return;
+            foreach (string name in new[] { "libc.so.6", "libc" })
+            {
+                if (!NativeLibrary.TryLoad(name, out IntPtr h)) continue;
+                try
+                {
+                    _getenv = Bind<GetEnvFn>(h, "getenv");
+                    _setenv = Bind<SetEnvFn>(h, "setenv");
+                    _unsetenv = Bind<UnsetEnvFn>(h, "unsetenv");
+                    return;
+                }
+                catch { }
+            }
+        }
+
+        // .NET's System.Environment.SetEnvironmentVariable only updates a managed cache on Linux
+        // and does not call POSIX setenv(), so native libjack/pipewire-jack getenv() would miss it.
+        public static string GetNativeEnv(string name)
+        {
+            EnsureLibcEnv();
+            if (_getenv == null || string.IsNullOrEmpty(name)) return null;
+            IntPtr p = _getenv(name);
+            return p != IntPtr.Zero ? Marshal.PtrToStringUTF8(p) : null;
+        }
+
+        public static void SetNativeEnv(string name, string value)
+        {
+            EnsureLibcEnv();
+            if (string.IsNullOrEmpty(name)) return;
+            if (value == null) _unsetenv?.Invoke(name);
+            else _setenv?.Invoke(name, value, 1);
+        }
 
         public static string[] GetPorts(IntPtr client, string pattern, string typePattern, ulong flags)
         {

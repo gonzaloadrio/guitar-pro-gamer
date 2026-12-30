@@ -505,6 +505,15 @@ namespace GuitarProGamer
                 JackSession.BuildPipeWireLatencySpec(256, 0) == "256/48000" &&
                 JackSession.BuildPipeWireLatencySpec(0, 0) == null,
                 "jack PipeWire latency spec formats buffer and sample rate");
+            if (OperatingSystem.IsLinux())
+            {
+                const string envKey = "GPG_TEST_NATIVE_ENV";
+                JackNative.SetNativeEnv(envKey, "64/96000");
+                bool setOk = JackNative.GetNativeEnv(envKey) == "64/96000";
+                JackNative.SetNativeEnv(envKey, null);
+                bool unsetOk = JackNative.GetNativeEnv(envKey) == null;
+                Check(setOk && unsetOk, "jack native POSIX setenv/unsetenv round trip");
+            }
 
             bool supported = JackSession.IsSupported;
             var probedIn = JackSession.ListInputDevices();
