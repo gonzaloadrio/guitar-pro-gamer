@@ -76,7 +76,7 @@ namespace GuitarProGamer
             var s = app.Dialogs.Settings;
             string mode = s.SelectedDriverMode;
             string din = s.SelectedInputName;
-            string dout = s.IsAsioSelected ? "" : (s.OutBox.ItemCount > 0 ? s.OutBox.GetItemText(s.OutBox.Selected) : "");
+            string dout = s.IsAsioSelected ? "" : (!s.OutBox.Disabled && s.OutBox.ItemCount > 0 && s.OutBox.Selected >= 0 ? s.OutBox.GetItemText(s.OutBox.Selected) : "");
             string asioCh = s.SelectedAsioChannel;
             string asioOutCh = s.SelectedAsioOutputChannel;
             string err = app.Eng.Start(din, dout, mode, asioCh, asioOutCh);
@@ -93,7 +93,7 @@ namespace GuitarProGamer
             if (WatchT <= 0.0 || !app.Eng.Running) return;
             if (app.Eng.Connecting) { WatchT = now + 1.5; return; }
             if (now < WatchT) return;
-            bool dead = app.Eng.UsingAsio ? app.Eng.FramesIn == 0 : app.Eng.AbsMaxIn == 0.0;
+            bool dead = app.Eng.UsingDuplex ? app.Eng.FramesIn == 0 : app.Eng.AbsMaxIn == 0.0;
             GD.Print($"[audio] check: samples={app.Eng.FramesIn} peak={app.Eng.AbsMaxIn:F6} -> {(dead ? "DEAD INPUT" : "input alive")} (attempt {WatchTries})");
             if (!dead || WatchTries >= 3)
             {

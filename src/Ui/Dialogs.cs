@@ -286,22 +286,35 @@ namespace GuitarProGamer
         Control _asioRow; Button _asioPanelBtn;
         readonly List<string> _asioChanIds = new();
         readonly List<string> _asioOutChanIds = new();
-        bool _filling, _hasAsioDrivers;
+        bool _filling, _hasAsioDrivers, _hasJackDevices;
         string _lastMode = AudioEngine.DriverDefault;
 
-        public string SelectedDriverMode => AsioSession.IsSupported && DriverBox != null && DriverBox.Selected == 1
-            ? AudioEngine.DriverAsio
-            : AudioEngine.DriverDefault;
+        static bool HasAltDriver => AsioSession.IsSupported || JackSession.IsSupported;
+
+        public string SelectedDriverMode
+        {
+            get
+            {
+                if (DriverBox != null && DriverBox.Selected == 1)
+                {
+                    if (AsioSession.IsSupported) return AudioEngine.DriverAsio;
+                    if (JackSession.IsSupported) return AudioEngine.DriverJack;
+                }
+                return AudioEngine.DriverDefault;
+            }
+        }
 
         public bool IsAsioSelected => SelectedDriverMode == AudioEngine.DriverAsio;
+        public bool IsJackSelected => SelectedDriverMode == AudioEngine.DriverJack;
+        public bool IsDuplexSelected => IsAsioSelected || IsJackSelected;
 
-        public string SelectedInputName => InBox.ItemCount > 0 && InBox.Selected >= 0 && (!IsAsioSelected || _hasAsioDrivers)
+        public string SelectedInputName => InBox.ItemCount > 0 && InBox.Selected >= 0 && (!IsAsioSelected || _hasAsioDrivers) && (!IsJackSelected || _hasJackDevices)
             ? InBox.GetItemText(InBox.Selected)
             : "";
 
-        public string SelectedAsioChannel => IsAsioSelected && AsioChanBox != null && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count
+        public string SelectedAsioChannel => IsDuplexSelected && AsioChanBox != null && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count
             ? _asioChanIds[AsioChanBox.Selected]
-            : Cfg.GetS("asio_in_ch", "0");
+            : Cfg.GetS(IsJackSelected ? "jack_in_ch" : "asio_in_ch", "0");
 
         public string SelectedAsioOutputChannel => IsAsioSelected && OutBox != null && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count
             ? _asioOutChanIds[OutBox.Selected]
@@ -314,7 +327,7 @@ namespace GuitarProGamer
             InBox.ItemSelected += _ =>
             {
                 if (_filling) return;
-                if (IsAsioSelected) RefreshAsioChannels();
+                if (IsDuplexSelected) RefreshAsioChannels();
                 app.Audio.RequestRestart();
             };
             OutBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
@@ -322,11 +335,19 @@ namespace GuitarProGamer
             InBox.ClipText = OutBox.ClipText = true;
             var audio = UiSkin.Col(8);
             Body.AddChild(Stage.Group(audio));
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
             {
                 DriverBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(300, 36) };
-                DriverBox.AddItem(I18n.T("Windows (WASAPI)"));
-                DriverBox.AddItem(I18n.T("ASIO"));
+                if (AsioSession.IsSupported)
+                {
+                    DriverBox.AddItem(I18n.T("Windows (WASAPI)"));
+                    DriverBox.AddItem(I18n.T("ASIO"));
+                }
+                else
+                {
+                    DriverBox.AddItem(I18n.T("Linux (PulseAudio / PipeWire)"));
+                    DriverBox.AddItem(I18n.T("JACK / PipeWire (low latency)"));
+                }
                 DriverBox.ItemSelected += _ =>
                 {
                     if (_filling) return;
@@ -346,6 +367,15 @@ namespace GuitarProGamer
                         if (OutBox != null && !OutBox.Disabled && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count)
                             Cfg.Set("asio_out_ch", _asioOutChanIds[OutBox.Selected], false);
                     }
+                    else if (_lastMode == AudioEngine.DriverJack)
+                    {
+                        if (_hasJackDevices && InBox.ItemCount > 0 && InBox.Selected >= 0)
+                            Cfg.Set("jack_in_dev", InBox.GetItemText(InBox.Selected), false);
+                        if (AsioChanBox != null && !AsioChanBox.Disabled && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count)
+                            Cfg.Set("jack_in_ch", _asioChanIds[AsioChanBox.Selected], false);
+                        if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
+                            Cfg.Set("jack_out_dev", OutBox.GetItemText(OutBox.Selected), false);
+                    }
                     _lastMode = SelectedDriverMode;
                     _filling = true;
                     try { FillInputDevices(); FillOutputDevices(); }
@@ -356,11 +386,12 @@ namespace GuitarProGamer
                 audio.AddChild(Labeled("Audio driver", DriverBox));
             }
             audio.AddChild(Labeled("Guitar input", InBox));
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
             {
                 AsioChanBox = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(200, 36), FitToLongestItem = false, ClipText = true };
                 AsioChanBox.ItemSelected += _ => { if (!_filling) app.Audio.RequestRestart(); };
                 _asioPanelBtn = UiSkin.Btn(I18n.T("ASIO panel…"), () => app.Eng.OpenAsioControlPanel(), "sliders");
+                _asioPanelBtn.Visible = AsioSession.IsSupported;
                 _asioRow = Labeled("Input channel", UiSkin.Row(AsioChanBox, _asioPanelBtn));
                 audio.AddChild(_asioRow);
             }
@@ -419,7 +450,7 @@ namespace GuitarProGamer
 
         public void SaveAudioSettings()
         {
-            if (AsioSession.IsSupported)
+            if (HasAltDriver)
                 Cfg.Set("audio_driver", SelectedDriverMode, false);
             if (IsAsioSelected)
             {
@@ -429,6 +460,15 @@ namespace GuitarProGamer
                     Cfg.Set("asio_in_ch", _asioChanIds[AsioChanBox.Selected], false);
                 if (OutBox != null && !OutBox.Disabled && OutBox.Selected >= 0 && OutBox.Selected < _asioOutChanIds.Count)
                     Cfg.Set("asio_out_ch", _asioOutChanIds[OutBox.Selected], false);
+            }
+            else if (IsJackSelected)
+            {
+                if (_hasJackDevices && InBox.ItemCount > 0 && InBox.Selected >= 0)
+                    Cfg.Set("jack_in_dev", InBox.GetItemText(InBox.Selected), false);
+                if (AsioChanBox != null && !AsioChanBox.Disabled && AsioChanBox.Selected >= 0 && AsioChanBox.Selected < _asioChanIds.Count)
+                    Cfg.Set("jack_in_ch", _asioChanIds[AsioChanBox.Selected], false);
+                if (OutBox != null && !OutBox.Disabled && OutBox.ItemCount > 0 && OutBox.Selected >= 0)
+                    Cfg.Set("jack_out_dev", OutBox.GetItemText(OutBox.Selected), false);
             }
             else
             {
@@ -464,6 +504,32 @@ namespace GuitarProGamer
                 InBox.Select(asioSel);
                 return;
             }
+            if (IsJackSelected)
+            {
+                var groups = app.Eng.JackInputDevices();
+                _hasJackDevices = groups.Length > 0;
+                if (!_hasJackDevices)
+                {
+                    InBox.AddItem(I18n.T("No JACK input devices found"));
+                    InBox.Select(0);
+                    InBox.Disabled = true;
+                    return;
+                }
+                InBox.Disabled = false;
+                string wantJack = Cfg.GetS("jack_in_dev", ""); int jackSel = 0;
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    InBox.AddItem(groups[i].Name);
+                    if (string.Equals(groups[i].Name, wantJack, StringComparison.OrdinalIgnoreCase) ||
+                        (wantJack == "" && (groups[i].Name.Contains("Scarlett", StringComparison.OrdinalIgnoreCase) ||
+                                            groups[i].Name.Contains("Focusrite", StringComparison.OrdinalIgnoreCase) ||
+                                            groups[i].Name.Contains("Hercules", StringComparison.OrdinalIgnoreCase) ||
+                                            groups[i].Name.Contains("Rocksmith", StringComparison.OrdinalIgnoreCase))))
+                        jackSel = i;
+                }
+                InBox.Select(jackSel);
+                return;
+            }
             InBox.Disabled = false;
             var ins = app.Eng.InputDevices();
             string wantIn = Cfg.GetS("in_dev", ""); int sel = 0;
@@ -480,6 +546,29 @@ namespace GuitarProGamer
             OutBox.Clear();
             _asioOutChanIds.Clear();
             if (IsAsioSelected) return;
+            if (IsJackSelected)
+            {
+                var groups = app.Eng.JackOutputDevices();
+                if (groups.Length == 0)
+                {
+                    OutBox.AddItem(I18n.T("No JACK output devices found"));
+                    OutBox.Select(0);
+                    OutBox.Disabled = true;
+                    return;
+                }
+                OutBox.Disabled = false;
+                string wantJackOut = Cfg.GetS("jack_out_dev", ""); int jackSel = 0;
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    OutBox.AddItem(groups[i].Name);
+                    if (string.Equals(groups[i].Name, wantJackOut, StringComparison.OrdinalIgnoreCase) ||
+                        (wantJackOut == "" && (groups[i].Name.Contains("Scarlett", StringComparison.OrdinalIgnoreCase) ||
+                                               groups[i].Name.Contains("Focusrite", StringComparison.OrdinalIgnoreCase))))
+                        jackSel = i;
+                }
+                OutBox.Select(jackSel);
+                return;
+            }
             OutBox.Disabled = false;
             var outs = app.Eng.OutputDevices();
             string wantOut = Cfg.GetS("out_dev", ""); int sel = 0;
@@ -489,15 +578,44 @@ namespace GuitarProGamer
 
         public void RefreshAsioChannels()
         {
-            if (!AsioSession.IsSupported || _asioRow == null) return;
-            _asioRow.Visible = IsAsioSelected;
-            if (!IsAsioSelected) return;
+            if (!HasAltDriver || _asioRow == null) return;
+            _asioRow.Visible = IsDuplexSelected;
+            if (!IsDuplexSelected) return;
             bool prevFilling = _filling;
             _filling = true;
             try
             {
                 AsioChanBox.Clear();
                 _asioChanIds.Clear();
+                _asioPanelBtn.Visible = IsAsioSelected;
+                if (IsJackSelected)
+                {
+                    bool activeJackMatch = app.Eng.UsingJack && string.Equals(app.Eng.ActiveJackInputDevice, SelectedInputName, StringComparison.OrdinalIgnoreCase);
+                    if (activeJackMatch)
+                    {
+                        var choices = AsioChannelChoice.BuildInputChoices(app.Eng.JackInputChannels());
+                        string wantCh = Cfg.GetS("jack_in_ch", app.Eng.ActiveJackChannel);
+                        int sel = 0;
+                        for (int i = 0; i < choices.Count; i++)
+                        {
+                            AsioChanBox.AddItem(choices[i].Label);
+                            _asioChanIds.Add(choices[i].Id);
+                            if (choices[i].Id == app.Eng.ActiveJackChannel || (sel == 0 && choices[i].Id == wantCh)) sel = i;
+                        }
+                        AsioChanBox.Disabled = choices.Count == 0;
+                        if (choices.Count > 0) AsioChanBox.Select(sel);
+                    }
+                    else
+                    {
+                        string wantCh = Cfg.GetS("jack_in_ch", "0");
+                        string label = int.TryParse(wantCh, out int idx) && idx >= 0 ? (idx + 1).ToString() : (string.IsNullOrWhiteSpace(wantCh) ? "—" : wantCh);
+                        AsioChanBox.AddItem(label);
+                        _asioChanIds.Add(wantCh);
+                        AsioChanBox.Select(0);
+                        AsioChanBox.Disabled = true;
+                    }
+                    return;
+                }
                 OutBox.Clear();
                 _asioOutChanIds.Clear();
                 bool activeMatch = app.Eng.UsingAsio && string.Equals(app.Eng.ActiveAsioDriver, SelectedInputName, StringComparison.OrdinalIgnoreCase);
@@ -554,7 +672,10 @@ namespace GuitarProGamer
             {
                 if (DriverBox != null)
                 {
-                    DriverBox.Select(Cfg.GetS("audio_driver", AudioEngine.DriverDefault) == AudioEngine.DriverAsio ? 1 : 0);
+                    string wantMode = Cfg.GetS("audio_driver", AudioEngine.DriverDefault);
+                    bool useAlt = (AsioSession.IsSupported && wantMode == AudioEngine.DriverAsio) ||
+                                  (JackSession.IsSupported && wantMode == AudioEngine.DriverJack);
+                    DriverBox.Select(useAlt ? 1 : 0);
                     _lastMode = SelectedDriverMode;
                 }
                 FillInputDevices();
@@ -620,15 +741,21 @@ namespace GuitarProGamer
                     app.Eng.WrongInput ? "Could not open the audio input." :
                     app.Eng.LastSignal > 0 && now - app.Eng.LastSignal < 4 ? "signal OK" : "no input signal";
                 double outMs = app.Eng.MonitorOutputLatency() * 1000.0;
-                double inMs = app.Eng.AsioInputLatency() * 1000.0;
+                double inMs = app.Eng.DuplexInputLatency() * 1000.0;
                 Status.Text = app.Eng.UsingAsio && app.Eng.AsioHasOutput
                     ? I18n.F("ASIO (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)",
                         app.Eng.AsioBufferSize, inMs + outMs, inMs, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
                     : app.Eng.UsingAsio
                         ? I18n.F("ASIO (%d buf) · Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)",
                             app.Eng.AsioBufferSize, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
-                        : I18n.F("Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", outMs,
-                            I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
+                        : app.Eng.UsingJack && app.Eng.DuplexHasOutput
+                            ? I18n.F("JACK (%d buf) · Latency ≈ %.1f ms (in %.1f + out %.1f) · %s · %.0f fps (at %d Hz)",
+                                app.Eng.JackBufferSize, inMs + outMs, inMs, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
+                            : app.Eng.UsingJack
+                                ? I18n.F("JACK (%d buf) · Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)",
+                                    app.Eng.JackBufferSize, outMs, I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate())
+                                : I18n.F("Output latency ≈ %.0f ms · %s · %.0f fps (at %d Hz sample rate)", outMs,
+                                    I18n.T(status), Engine.GetFramesPerSecond(), (int)app.Eng.MixRate());
             }
         }
     }

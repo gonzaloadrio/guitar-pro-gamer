@@ -57,14 +57,15 @@ namespace GuitarProGamer
 
         public void WriteStereo(Vector2[] frames, int count) => _frames.WriteStereo(frames, count);
 
-        public int Read(Vector2[] block)
+        public int Read(Vector2[] block, int count = 0)
         {
+            int want = count > 0 ? count : _blockSize;
             int available = _frames.Available;
             double delay = Volatile.Read(ref _delayFrames);
             if (delay < 0 && available < TargetFill) return 0;
 
-            int n = _frames.Read(block, Math.Min(available, _blockSize));
-            if (n < _blockSize)
+            int n = _frames.Read(block, Math.Min(available, want));
+            if (n < want)
             {
                 Volatile.Write(ref _delayFrames, -1);
                 Interlocked.Increment(ref _underruns);
